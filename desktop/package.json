@@ -1,0 +1,13 @@
+{
+  "name": "sheeshifyclipz-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SheeshifyClipz desktop shell",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^39.0.0"
+  }
+}

@@ -1,0 +1,67 @@
+# SheeshifyClipz
+
+A dark, premium, GPU-accelerated desktop clipper for GTA 6 and gaming streams. Paste a YouTube video, YouTube live
+or Twitch VOD link; it downloads, transcribes (English / Hinglish), finds the best moments, lays them out for 9:16
+(facecam + gameplay), burns animated captions and a hook title, and exports everything into one tidy folder per video.
+
+## Start
+
+```
+setup.bat            # once: Python env, UI build, desktop shell
+SheeshifyClipz.bat   # launch the app
+```
+
+Needs: Windows 10/11, Python 3.12, Node 20+, FFmpeg and Deno on PATH
+(`winget install Gyan.FFmpeg DenoLand.Deno`), an NVIDIA GPU for fast transcription and NVENC encoding (CPU works too).
+
+## How it works
+
+1. **Paste a link** on Projects. Choose caption language and *Review setup first* or *Full auto*.
+2. **Setup** (once per video, editable any time): the video downloads while you work. The facecam is auto-detected;
+   draw/adjust the facecam and gameplay rectangles on a real frame, pick a layout, caption style, hook, extras, clip
+   count/length and the AI picker. A live 9:16 preview mirrors the render; **Exact** renders the true frame.
+3. **Find clips**: audio loudness, on-screen motion, speech density and hype words create candidate moments; if an AI
+   provider is configured it reads the transcript around each one, picks exact start/end sentences, scores it and writes
+   title / hook / description / hashtags. Without a key it falls back to local scoring.
+4. **Edit**: trim, retitle, fix caption words, give a clip its own layout, re-render one clip or all.
+5. **Export**: `Exports/<video title> [id]/`
+   - `clips/NN_title.mp4` + `.jpg` thumbnail
+   - `subtitles/NN_title.srt`
+   - `PUBLISH_KIT.md`, `publish_kit.json` (titles, descriptions, hashtags, scores)
+   - `source_link.url`, `transcript.txt/json`, `setup.json`
+
+## AI providers
+
+Anthropic, OpenAI, Gemini, OpenRouter, NVIDIA NIM, Groq, DeepSeek, xAI, Mistral, Ollama (local) and any
+OpenAI-compatible endpoint. Add keys in **Settings** (stored only in `data/settings.json`, git-ignored), or via the usual
+environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). Each provider has a Test button.
+
+## Layout
+
+```
+backend/sheeshify/   FastAPI engine: pipeline/ (download, transcribe, signals, highlights, layout, captions, render), llm/
+ui/                  React + Vite interface (built into ui/dist, served by the engine)
+desktop/             Electron shell (starts the engine, native dark window)
+Exports/  data/      your clips / caches (git-ignored)
+```
+
+Development: `python -m sheeshify --port 7420` in `backend/` (with `PYTHONPATH=backend`), `npm run dev` in `ui/`,
+tests with `python -m pytest backend/tests`.
+
+## Notes
+
+- Captions use libass, which cannot draw colour emoji, so emoji are stripped from on-screen text (titles keep them).
+- Live capture records the next N minutes of a live stream, then processes the recording like a VOD.
+- Download only content you have the rights to use.
+
+## Status (v0.1)
+
+Verified on a real 35-minute GTA 6 stream (1080p60) on an RTX 4050 laptop: download, facecam auto-detection,
+transcription, local highlight scoring, 4 clips rendered with NVENC (about 4 s per 12 s of footage), organised export
+folder, full-auto run (link to 3 clips in about 70 s with cached download and transcript), desktop window start/stop,
+17 unit tests.
+
+Not yet verified with real data: AI ranking against a live provider (the parsing/validation is unit-tested with a
+mocked model), Hinglish on real Hindi audio (the transliteration is unit-tested), live-stream capture, Twitch VODs.
+GPU transcription needs the CUDA library `nvidia-cublas-cu12` (about 530 MB, installed by `setup.bat`); without it the
+app falls back to CPU automatically.
