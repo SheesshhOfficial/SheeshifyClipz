@@ -6,7 +6,7 @@ from typing import Callable, Optional
 
 from .. import config, media
 from ..schemas import CaptionCfg, ExtrasCfg, HookCfg, LayoutCfg, Setup
-from . import captions, layout
+from . import captions, layout, overlays
 
 RENDER_DIR = config.WORK / "render"
 CW, CH = layout.CW, layout.CH
@@ -17,8 +17,9 @@ def _color(hexv: str) -> str:
 
 
 def build_filter(plan: dict, duration: float, fps: float, extras: ExtrasCfg,
-                 ass_name: Optional[str], zoom: bool) -> str:
-    """filter_complex string. Input 0 is the source video; output label is [vout]."""
+                 ass_name: Optional[str], zoom: bool, pngs: Optional[list[dict]] = None) -> str:
+    """filter_complex string. Input 0 is the source video, inputs 1.. are the overlay PNGs in `pngs`
+    (see overlays.specs); output label is [vout]."""
     panels = plan["panels"]
     bg = plan.get("background")
     need = len(panels) + (1 if bg and bg["kind"] == "blur" else 0)
@@ -65,9 +66,23 @@ def build_filter(plan: dict, duration: float, fps: float, extras: ExtrasCfg,
         last = out_lab
 
     cur = last
+
+    def draw_pngs(above: bool) -> None:
+        nonlocal cur
+        for i, o in enumerate(pngs or []):
+            if o["above"] != above:
+                continue
+            # a single-frame PNG input is repeated by overlay for the whole clip
+            parts.append(f"[{i + 1}:v]format=rgba,scale={o['w']}:{o['h']}:flags=lanczos,"
+                         f"colorchannelmixer=aa={o['opacity']:.3f}[png{i}]")
+            parts.append(f"[{cur}][png{i}]overlay={o['x']}:{o['y']}:format=auto[ov{i}]")
+            cur = f"ov{i}"
+
+    draw_pngs(above=False)
     if ass_name:
         parts.append(f"[{cur}]ass={ass_name}:fontsdir=fonts[cap]")
         cur = "cap"
+    draw_pngs(above=True)
     if extras.progress_bar and duration > 2:
         parts.append(f"color=c=0xFFFFFF@0.9:s={CW}x10:r={fps:g}[bar]")
         parts.append(f"[{cur}][bar]overlay=x='-W+W*t/{duration:.3f}':y=H-26:shortest=1[pb]")
@@ -76,9 +91,17 @@ def build_filter(plan: dict, duration: float, fps: float, extras: ExtrasCfg,
     return ";".join(parts)
 
 
+def _png_inputs(pngs: list[dict]) -> list[str]:
+    return [arg for o in pngs for arg in ("-i", str(o["path"]))]
+
+
 def _audio_filter(extras: ExtrasCfg, duration: float) -> str:
+    if extras.audio == "mute":
+        return "volume=0"                      # a silent track keeps platforms happy; the sound is added when posting
     chain = []
-    if extras.loudnorm:
+    if extras.audio == "low":
+        chain.append("volume=0.2")
+    elif extras.loudnorm:
         chain.append("loudnorm=I=-14:TP=-1.5:LRA=11")
     chain.append(f"afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, duration - 0.12):.3f}:d=0.12")
     return ",".join(chain)
@@ -117,11 +140,12 @@ def render_clip(source: Path, src_info: dict, clip: dict, setup: Setup, transcri
     ass = captions.build_ass(words, start, end, cap, clip.get("hook"), setup.hook)
     (RENDER_DIR / ass_name).write_text(ass, encoding="utf-8")
 
-    graph = build_filter(plan, duration, fps, setup.extras, ass_name, setup.extras.punch_zoom)
+    pngs = overlays.specs(setup.overlays)
+    graph = build_filter(plan, duration, fps, setup.extras, ass_name, setup.extras.punch_zoom, pngs)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_name(out_path.stem + ".part.mp4")
     cmd = [media.ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}",
-           "-i", str(source), "-filter_complex", graph, "-map", "[vout]", "-map", "0:a:0?",
+           "-i", str(source), *_png_inputs(pngs), "-filter_complex", graph, "-map", "[vout]", "-map", "0:a:0?",
            "-af", _audio_filter(setup.extras, duration), "-r", f"{fps:g}",
            *media.video_encoder_args(encoder), "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
            "-movflags", "+faststart", "-f", "mp4", str(tmp)]
@@ -145,10 +169,11 @@ def preview_frame(source: Path, src_info: dict, t: float, lay: LayoutCfg, cap: C
     name = f"preview_{out_path.stem}.ass"
     (RENDER_DIR / name).write_text(ass, encoding="utf-8")
     extras = setup.extras.model_copy(update={"progress_bar": False})
-    graph = build_filter(plan, 6.0, min(30.0, src_info["fps"]), extras, name, False)
+    pngs = overlays.specs(setup.overlays)
+    graph = build_filter(plan, 6.0, min(30.0, src_info["fps"]), extras, name, False, pngs)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [media.ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{max(0.0, t):.3f}", "-i", str(source),
-           "-filter_complex", graph, "-map", "[vout]", "-frames:v", "1", "-q:v", "3", str(out_path)]
+           *_png_inputs(pngs), "-filter_complex", graph, "-map", "[vout]", "-frames:v", "1", "-q:v", "3", str(out_path)]
     # the sample caption is timed 0..; skip to its second word by seeking the output instead
     cmd[cmd.index("-frames:v"):cmd.index("-frames:v")] = ["-ss", "0.6"]
     try:

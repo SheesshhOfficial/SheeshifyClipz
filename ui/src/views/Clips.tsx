@@ -30,7 +30,7 @@ export default function Clips({ project, meta, onProject }: { project: Project; 
         <div className="muted">{clips.filter((c) => c.status === "done").length} of {clips.length} rendered{rendering ? " · rendering…" : ""}</div>
         <div className="row">
           <button className="btn sm" onClick={() => api.openFolder(project.id)}><FolderOpen size={14} /> Open export folder</button>
-          <button className="btn sm" onClick={async () => { await api.render(project.id, undefined, true); toast("Re-rendering all clips", "ok"); onProject(); }}><RefreshCw size={14} /> Re-render all</button>
+          <button className="btn sm" title="The current versions move to History" onClick={async () => { await api.render(project.id, undefined, true); toast("Re-rendering all clips", "ok"); onProject(); }}><RefreshCw size={14} /> Re-render all</button>
         </div>
       </div>
 
@@ -151,6 +151,18 @@ function ClipEditor({ project, clip, meta, onProject }: { project: Project; clip
             </div>
             <Field label="Description"><textarea className="textarea" value={desc} onChange={(e) => setDesc(e.target.value)} /></Field>
             {clip.reason && <div className="small muted"><b>Why this moment:</b> {clip.reason}</div>}
+            <div className="divider" style={{ margin: "2px 0" }} />
+            <div className="row sp">
+              <span className="lbl">Publishes as (saved text{project.setup.custom?.title_suffix || project.setup.custom?.description_suffix ? " + your custom details" : ""})</span>
+              <button className="btn sm" onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(`${clip.published_title ?? clip.title}\n\n${clip.published_description ?? clip.description}\n\n${clip.hashtags.join(" ")}`);
+                  toast("Title, description and tags copied", "ok");
+                } catch { toast("Couldn't copy. Use PUBLISH_KIT.md in the export folder.", "bad"); }
+              }}>Copy for upload</button>
+            </div>
+            <div style={{ fontWeight: 600 }}>{clip.published_title ?? clip.title}</div>
+            <div className="small muted" style={{ whiteSpace: "pre-wrap" }}>{clip.published_description ?? clip.description}</div>
           </div>
         </div>
 

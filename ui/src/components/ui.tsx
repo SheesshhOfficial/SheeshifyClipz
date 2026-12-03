@@ -1,5 +1,6 @@
 import { ReactNode, createContext, useCallback, useContext, useState } from "react";
 import { Check } from "lucide-react";
+import type { QueueInfo } from "../api";
 
 export function Toggle({ on, onChange, label, hint }: { on: boolean; onChange: (v: boolean) => void; label?: ReactNode; hint?: string }) {
   return (
@@ -89,9 +90,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function statusChip(status: string): { cls: string; label: string } {
+export function statusChip(status: string, queue?: QueueInfo | null): { cls: string; label: string } {
+  if (status === "queued" && queue) {
+    // downloads and processing wait in separate queues: say which one
+    if (queue.lane === "download") return { cls: "warn", label: "Waiting to download" };
+    if (queue.lane === "live") return { cls: "warn", label: "Waiting to record" };
+    return { cls: "accent", label: `Waiting to ${queue.next}` };
+  }
   switch (status) {
     case "done": return { cls: "ok", label: "Done" };
+    case "downloaded": return { cls: "ok", label: "Downloaded" };
     case "error": return { cls: "bad", label: "Failed" };
     case "cancelled": return { cls: "warn", label: "Cancelled" };
     case "awaiting_setup": return { cls: "accent", label: "Needs setup" };
@@ -104,6 +112,13 @@ export function statusChip(status: string): { cls: string; label: string } {
     case "packaging": return { cls: "info", label: "Packaging" };
     default: return { cls: "", label: status };
   }
+}
+
+export function queueText(q: QueueInfo): string {
+  const n = q.position;
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  const name = q.lane === "process" ? "processing" : q.lane === "live" ? "recording" : "download";
+  return `${n === 1 ? "Next" : `${n}${suffix}`} in the ${name} queue`;
 }
 
 export const ACTIVE = ["queued", "downloading", "preparing", "transcribing", "ranking", "rendering", "packaging"];

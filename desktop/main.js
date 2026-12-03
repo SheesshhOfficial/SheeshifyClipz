@@ -85,6 +85,8 @@ async function createWindow() {
   startBackend();
   try {
     await waitHealthy(port, 90000);
+    // the UI is served from this computer: never run a cached copy of an older build
+    await win.webContents.session.clearCache().catch(() => {});
     win.loadURL(`http://127.0.0.1:${port}/`);
   } catch (err) {
     win.loadURL(SPLASH(`${err.message}\nSee data\\engine.log for details.`, true));

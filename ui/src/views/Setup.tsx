@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Captions, Check, Crosshair, Eye, Layers, Loader2, Play, ScanFace, Scissors, Sparkles, Wand2, Zap, RefreshCw } from "lucide-react";
-import { api, CaptionCfg, LayoutCfg, LayoutKind, Meta, Plan, Project, Region, Setup as SetupT, src } from "../api";
+import { Captions, Check, Crosshair, Eye, Layers, Loader2, Play, ScanFace, Scissors, Sparkles, Wand2, Zap, RefreshCw, Type } from "lucide-react";
+import { api, CaptionCfg, LayoutCfg, LayoutKind, Meta, Overlay, Plan, Project, Region, Setup as SetupT, src } from "../api";
 import LayoutCanvas from "../components/LayoutCanvas";
 import RegionPicker from "../components/RegionPicker";
+import { OverlayHandles, OverlayPanel, useOverlayImages } from "../components/Overlays";
 import { Color, Field, Section, Seg, Slider, Toggle, useToast } from "../components/ui";
 
 type Box = [string, number, number, number, number]; // class, left%, top%, width%, height%
@@ -37,6 +38,7 @@ export default function Setup({ project, meta, onProject }: { project: Project; 
   const [exactBusy, setExactBusy] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [providers, setProviders] = useState<Record<string, boolean>>({});
+  const [selected, setSelected] = useState(0);
   const lastEdit = useRef(0);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -89,13 +91,22 @@ export default function Setup({ project, meta, onProject }: { project: Project; 
     return () => clearTimeout(t);
   }, [setup.layout, hasSource, project.id]);
 
+  const overlayList = useMemo<Overlay[]>(() => setup.overlays ?? [], [setup.overlays]);
+  const images = useOverlayImages(overlayList);
+  const setOverlays = (fn: (list: Overlay[]) => Overlay[]) => patch((s) => ({ ...s, overlays: fn(s.overlays ?? []) }));
+
+  const custom = setup.custom ?? { title_suffix: "", description_suffix: "", for_new_videos: true };
+  const U = (p: Partial<typeof custom>) => patch((s) => ({ ...s, custom: { ...custom, ...(s.custom ?? {}), ...p } }));
+  const sampleTitle = project.clips[0]?.title ?? "Your clip title";
+  const tooLong = custom.title_suffix.trim() !== "" && sampleTitle.length + custom.title_suffix.trim().length + 1 > 100;
+
   const style = meta?.caption_styles[setup.caption.style];
   const frameTime = project.duration * (0.08 + 0.84 * (frameIdx / Math.max(1, (frames.length || 5) - 1)));
 
   const showExact = async () => {
     setExactBusy(true);
     try {
-      const blob = await api.preview(project.id, { layout: setup.layout, caption: setup.caption, t: frameTime });
+      const blob = await api.preview(project.id, { layout: setup.layout, caption: setup.caption, t: frameTime, overlays: overlayList });
       setExact(URL.createObjectURL(blob));
     } catch (e) { toast((e as Error).message, "bad"); } finally { setExactBusy(false); }
   };
@@ -149,7 +160,13 @@ export default function Setup({ project, meta, onProject }: { project: Project; 
                  options={[{ value: "live", label: "Live" }, { value: "exact", label: exactBusy ? "…" : "Exact" }]} />
           </div>
           <div className="phone">
-            {exact ? <img src={exact} alt="exact preview" /> : <LayoutCanvas plan={plan} source={img} caption={setup.caption} meta={meta} />}
+            {exact ? <img src={exact} alt="exact preview" /> : (
+              <>
+                <LayoutCanvas plan={plan} source={img} caption={setup.caption} meta={meta} overlays={overlayList} images={images} />
+                <OverlayHandles overlays={overlayList} images={images} selected={selected} onSelect={setSelected}
+                                onChange={(i, p) => setOverlays((l) => l.map((o, k) => (k === i ? { ...o, ...p } : o)))} />
+              </>
+            )}
           </div>
           <div className="row" style={{ marginTop: 12, gap: 6 }}>
             {frames.map((f, i) => (
@@ -280,7 +297,9 @@ export default function Setup({ project, meta, onProject }: { project: Project; 
           )}
         </Section>
 
-        <Section icon={<Zap size={18} />} title="4 · Hook title & extras" aside={<Toggle on={setup.hook.enabled} onChange={(v) => H({ enabled: v })} label="Hook" />}>
+        <OverlayPanel overlays={overlayList} images={images} selected={selected} onSelect={setSelected} setOverlays={setOverlays} />
+
+        <Section icon={<Zap size={18} />} title="5 · Hook title & extras" aside={<Toggle on={setup.hook.enabled} onChange={(v) => H({ enabled: v })} label="Hook" />}>
           {setup.hook.enabled && (
             <div className="grid3">
               <Field label="Visible for"><Slider value={setup.hook.seconds} min={1.5} max={6} step={0.5} onChange={(v) => H({ seconds: v })} fmt={(v) => `${v}s`} /></Field>
@@ -299,7 +318,11 @@ export default function Setup({ project, meta, onProject }: { project: Project; 
           </div>
         </Section>
 
-        <Section icon={<Sparkles size={18} />} title="5 · Finding the moments">
+        <Section icon={<Sparkles size={18} />} title="6 · Finding the moments">
+          <Field label="Which footage" hint={'Gameplay only skips "just chatting", starting-soon and break screens. It uses your facecam box to tell them apart, so draw it first.'}>
+            <Seg value={setup.footage ?? "gameplay"} onChange={(v) => patch((s) => ({ ...s, footage: v }))}
+                 options={[{ value: "gameplay", label: "Gameplay only" }, { value: "any", label: "Anything (incl. chatting)" }]} />
+          </Field>
           <div className="grid3">
             <Field label="How many clips" hint="0 = automatic"><Slider value={setup.clip_count} min={0} max={20} step={1} onChange={(v) => patch((s) => ({ ...s, clip_count: v }))} fmt={(v) => (v === 0 ? "auto" : `${v}`)} /></Field>
             <Field label="Shortest clip"><Slider value={setup.min_len} min={10} max={90} step={5} onChange={(v) => patch((s) => ({ ...s, min_len: Math.min(v, s.max_len - 5) }))} fmt={(v) => `${v}s`} /></Field>
@@ -327,13 +350,40 @@ export default function Setup({ project, meta, onProject }: { project: Project; 
           <Toggle on={setup.ai.use_visual} onChange={(v) => A({ use_visual: v })} label="Use on-screen motion as a signal" hint="Helps with action-heavy gameplay (chases, shootouts)" />
         </Section>
 
+        <Section icon={<Type size={18} />} title="7 · Custom details">
+          <Field label="Added to the end of every title" hint={`${custom.title_suffix.length}/80 characters`}>
+            <input className="input" maxLength={80} value={custom.title_suffix} placeholder="e.g. | SheeshhClipz #gta6"
+                   onChange={(e) => U({ title_suffix: e.target.value })} />
+          </Field>
+          <Field label="Added to the end of every description" hint="Starts on a new line. Good for credits, links or a follow message.">
+            <textarea className="textarea" style={{ minHeight: 96 }} maxLength={3000} value={custom.description_suffix}
+                      placeholder={"e.g. Follow for more GTA 6 clips!\nCredit: @streamer"}
+                      onChange={(e) => U({ description_suffix: e.target.value })} />
+          </Field>
+          <Toggle on={custom.for_new_videos} onChange={(v) => U({ for_new_videos: v })} label="Use on every new video too"
+                  hint="New projects start with this text. Videos you already added keep their own." />
+          {(custom.title_suffix.trim() || custom.description_suffix.trim()) && (
+            <div className="card" style={{ background: "var(--bg-2)", padding: 14 }}>
+              <div className="lbl" style={{ marginBottom: 8 }}>Example</div>
+              <div style={{ fontWeight: 600 }}>{sampleTitle} {custom.title_suffix.trim()}</div>
+              <div className="muted small" style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>
+                {(project.clips[0]?.description ?? "The clip's description")}
+                {custom.description_suffix.trim() && `\n\n${custom.description_suffix.trim()}`}
+              </div>
+              {tooLong && <div className="chip warn" style={{ marginTop: 10, whiteSpace: "normal" }}>
+                Over YouTube's 100 characters: the clip's own title is shortened so your ending always fits.</div>}
+            </div>
+          )}
+          <span className="hint small faint">Saved automatically. Existing clips get it in their publish kit right away, without re-rendering.</span>
+        </Section>
+
         <div className="card row sp" style={{ position: "sticky", bottom: 0, zIndex: 5, background: "linear-gradient(180deg, rgba(18,18,27,.92), #12121b)", backdropFilter: "blur(10px)" }}>
           <div className="muted small">
-            {project.status === "awaiting_setup" ? "Transcript is ready. Confirm to find your clips." : busy ? project.message : hasClips ? `${project.clips.length} clips in this project` : "Changes save automatically."}
+            {project.status === "awaiting_setup" ? "Transcript is ready. Confirm to find your clips." : busy ? project.message : hasClips ? `${project.clips.length} clips · replaced versions are kept in History` : "Changes save automatically."}
           </div>
           <div className="row">
-            {hasClips && <button className="btn" disabled={busy} onClick={() => confirm(true)}><RefreshCw size={15} /> Apply look to all clips</button>}
-            {hasClips && <button className="btn" disabled={busy} onClick={async () => { await api.putSetup(project.id, setup); await api.rerank(project.id); onProject(); }}><Scissors size={15} /> Find new clips</button>}
+            {hasClips && <button className="btn" disabled={busy} title="The current versions move to History" onClick={() => confirm(true)}><RefreshCw size={15} /> Apply look to all clips</button>}
+            {hasClips && <button className="btn" disabled={busy} title="Your current clips move to the History tab" onClick={async () => { await api.putSetup(project.id, setup); await api.rerank(project.id); onProject(); }}><Scissors size={15} /> Find new clips</button>}
             {!hasClips && (
               <button className="btn primary" disabled={busy && project.status !== "awaiting_setup"} onClick={() => confirm(false)}>
                 {project.status === "awaiting_setup" ? <Check size={16} /> : <Wand2 size={16} />}

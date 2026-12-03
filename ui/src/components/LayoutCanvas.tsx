@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CaptionCfg, Meta, Plan, src as srcUrl } from "../api";
+import { CaptionCfg, Meta, Overlay, Plan, src as srcUrl } from "../api";
 
 type Source = HTMLImageElement | HTMLVideoElement | null;
 
@@ -17,9 +17,10 @@ export async function ensureFont(meta: Meta | null, key: string | null | undefin
 }
 
 /** Draws the layout plan exactly like the ffmpeg render does: background, panels, then a caption sample. */
-export default function LayoutCanvas({ plan, source, caption, meta, sample = "THIS IS HOW CAPTIONS LOOK", hook, scale = 0.4, redrawKey, playing }: {
+export default function LayoutCanvas({ plan, source, caption, meta, sample = "THIS IS HOW CAPTIONS LOOK", hook, scale = 0.4, redrawKey, playing, overlays, images }: {
   plan: Plan | null; source: Source; caption?: CaptionCfg; meta?: Meta | null; sample?: string; hook?: string;
   scale?: number; redrawKey?: unknown; playing?: boolean;
+  overlays?: Overlay[]; images?: Record<string, HTMLImageElement>;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
 
@@ -67,6 +68,19 @@ export default function LayoutCanvas({ plan, source, caption, meta, sample = "TH
           ctx.drawImage(source, sx, sy, sw, sh, dx * s, dy * s, dw * s, dh * s);
         }
       }
+      // overlay PNGs, same placement formula as the render (centre x/y, width share of the canvas)
+      const drawOverlays = (above: boolean) => {
+        for (const o of overlays ?? []) {
+          const im = images?.[o.file];
+          if (!o.enabled || o.above_captions !== above || !im) continue;
+          const w = o.width * cv.width;
+          const h = (w * im.naturalHeight) / im.naturalWidth;
+          ctx.globalAlpha = o.opacity;
+          ctx.drawImage(im, o.x * cv.width - w / 2, o.y * cv.height - h / 2, w, h);
+          ctx.globalAlpha = 1;
+        }
+      };
+      drawOverlays(false);
       // caption sample
       if (caption?.enabled && style) {
         const fam = meta?.fonts.find((f) => f.key === fontKey)?.family ?? "Impact";
@@ -104,6 +118,7 @@ export default function LayoutCanvas({ plan, source, caption, meta, sample = "TH
         ctx.fillText(hook.toUpperCase(), cv.width / 2, cv.height * 0.1);
         ctx.textAlign = "start";
       }
+      drawOverlays(true);
       if (playing) raf = requestAnimationFrame(draw);
     };
     draw();
@@ -111,7 +126,7 @@ export default function LayoutCanvas({ plan, source, caption, meta, sample = "TH
     const t = setTimeout(draw, 120);
     const t2 = setTimeout(draw, 500);
     return () => { alive = false; cancelAnimationFrame(raf); clearTimeout(t); clearTimeout(t2); };
-  }, [plan, source, caption, meta, sample, hook, scale, redrawKey, playing]);
+  }, [plan, source, caption, meta, sample, hook, scale, redrawKey, playing, overlays, images]);
 
   return <canvas ref={ref} style={{ width: "100%", height: "100%", display: "block" }} />;
 }

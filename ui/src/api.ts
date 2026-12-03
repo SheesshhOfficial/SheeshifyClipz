@@ -34,13 +34,28 @@ export interface CaptionCfg {
 export interface HookCfg { enabled: boolean; seconds: number; pos_y: number; size: number; color: string; box_color: string; font: string | null }
 export interface ExtrasCfg { loudnorm: boolean; punch_zoom: boolean; progress_bar: boolean; thumbnail: boolean }
 export interface AICfg { provider: string; model: string; use_visual: boolean; context: string; instructions: string; title_style: "viral" | "clean" }
+export interface Overlay {
+  file: string;
+  name: string;
+  x: number;       // centre, share of canvas width
+  y: number;       // centre, share of canvas height
+  width: number;   // share of canvas width
+  opacity: number;
+  above_captions: boolean;
+  enabled: boolean;
+}
+export interface OverlayFile { file: string; name: string; width: number; height: number }
+export interface CustomCfg { title_suffix: string; description_suffix: string; for_new_videos: boolean }
 export interface Setup {
+  custom?: CustomCfg;
+  overlays?: Overlay[];
   language: "en" | "hinglish" | "auto";
   layout: LayoutCfg;
   caption: CaptionCfg;
   hook: HookCfg;
   extras: ExtrasCfg;
   ai: AICfg;
+  footage?: "gameplay" | "any";
   clip_count: number;
   min_len: number;
   max_len: number;
@@ -73,12 +88,21 @@ export interface Clip {
   error: string | null;
   keep: boolean;
   rendered_at?: number;
+  published_title?: string;
+  published_description?: string;
   layout: LayoutCfg | null;
   caption: CaptionCfg | null;
   words: { w: string; start: number; end: number }[] | null;
 }
 
+export interface HistoryBatch { id: string; created_at: number; folder: string; reason?: string; clips: Clip[] }
+
+export interface QueueInfo { lane: "download" | "live" | "process"; position: number; next: string }
 export interface Project {
+  local?: boolean; film?: number | null;
+  campaigns?: Record<string, CampaignRecord>;
+  queue?: QueueInfo | null;
+  history?: HistoryBatch[];
   id: string;
   url: string;
   title: string;
@@ -144,7 +168,39 @@ export interface SystemInfo {
   whisper_model: string;
 }
 
+export interface ExistingLink {
+  projects: { id: string; title: string; status: string; clips: number; created_at: number; folder: string | null; folder_name: string | null }[];
+  remembered: { title: string; folder?: string; folder_name: string | null; folder_exists: boolean; added_at: number } | null;
+}
+export interface StorageItem {
+  key: string; group: string; label: string; size: number; files: number; exists: boolean; path: string; folder: string; delete_note: string | null;
+}
+export interface StorageReport {
+  items: StorageItem[]; total: number; shared_with: string[]; busy: boolean; disk_free: number;
+  source: { url: string; duration: number | null; width?: number; height?: number; fps?: number; codec?: string };
+}
+export interface Campaign {
+  id: string; name: string; release: string; platform: string; summary: string;
+  tracks: { name: string; url: string; seconds: number | null }[]; audio: string; audio_choices: string[];
+  min_len: number; default_len: number; max_len: number;
+  formats: Record<string, { label: string; want: string; layout: string }>;
+  rules: string[]; warnings: string[]; audience: string; engagement: string;
+  source?: string; movies_dir?: string; post_note?: string;
+}
+export interface CampaignClip {
+  id: string; rank: number; format: string; start: number; end: number; score: number; why: string; text: string; caption: string;
+  track: { name: string; url: string }; hashtags: string[]; file: string | null; thumb: string | null; rendered_at?: number;
+  silent?: string | null; song_start?: number | null; audio?: string;
+  suggestions?: { text: string; source: "ai" | "brief" }[];
+  segments?: { start: number; dur: number; role: string }[]; hook_line?: string;
+}
+export interface PreviewTrack { name: string; seconds: number; auto_start: number; default_start: number | null }
+export interface CampaignRecord {
+  status?: string; progress?: number; message?: string; note?: string | null; error?: string | null; folder?: string; clips?: CampaignClip[];
+}
+
 export interface ProbeResult {
+  existing?: ExistingLink;
   id: string; title: string; uploader: string; duration: number; thumbnail: string; live_status: string;
   extractor_key: string; webpage_url: string; width: number; height: number; fps: number;
 }
@@ -178,10 +234,35 @@ export const api = {
   testProvider: (provider: string, model?: string) =>
     req<{ ok: boolean; reply: string; ms: number; model: string }>("/api/settings/test-provider", { method: "POST", body: body({ provider, model }) }),
   models: (provider: string) => req<{ models: string[] }>(`/api/settings/models?provider=${provider}`),
+  overlays: () => req<OverlayFile[]>("/api/overlays"),
+  uploadOverlay: (f: File) => {
+    const form = new FormData();
+    form.append("file", f);
+    return req<OverlayFile>("/api/overlays", { method: "POST", body: form });
+  },
+  storage: (id: string) => req<StorageReport>(`/api/projects/${id}/storage`),
+  deleteStorage: (id: string, key: string) => req<{ freed: number }>(`/api/projects/${id}/storage/${encodeURIComponent(key)}`, { method: "DELETE" }),
+  redownload: (id: string) => req(`/api/projects/${id}/redownload`, { method: "POST" }),
+  reveal: (id: string, key: string) => req(`/api/projects/${id}/reveal?key=${encodeURIComponent(key)}`, { method: "POST" }),
+  importMovies: () => req<{ folder: string; projects: string[] }>("/api/sonic/import", { method: "POST" }),
+  campaigns: () => req<{ campaigns: Campaign[]; vision: string[] }>("/api/campaigns"),
+  preparePreview: (id: string, cid: string, clip: string) =>
+    req<{ version: string; tracks: PreviewTrack[] }>(`/api/projects/${id}/campaigns/${cid}/clips/${clip}/preview`, { method: "POST" }),
+  suggestText: (id: string, cid: string, clip: string, hint: string) =>
+    req<{ suggestions: { text: string; source: "ai" | "brief" }[] }>(`/api/projects/${id}/campaigns/${cid}/clips/${clip}/suggest`,
+      { method: "POST", body: body({ hint }) }),
+  setSongDefault: (cid: string, track: string, start: number | null) =>
+    req(`/api/campaigns/${cid}/song-default`, { method: "PUT", body: body({ track, start }) }),
+  runCampaign: (cid: string, b: { project_ids: string[]; formats: string[]; count: number; length: number; audio: string; suggest: boolean }) =>
+    req<{ started: string[]; skipped: string[] }>(`/api/campaigns/${cid}/run`, { method: "POST", body: body(b) }),
+  editCampaignClip: (id: string, cid: string, clip: string, b: { text?: string; track?: string; song_start?: number }) =>
+    req(`/api/projects/${id}/campaigns/${cid}/clips/${clip}`, { method: "PATCH", body: body(b) }),
+  deleteCampaignClip: (id: string, cid: string, clip: string) => req(`/api/projects/${id}/campaigns/${cid}/clips/${clip}`, { method: "DELETE" }),
+  openCampaignFolder: (cid: string, pid?: string) => req(`/api/campaigns/${cid}/open-folder${pid ? `?pid=${pid}` : ""}`, { method: "POST" }),
   probe: (url: string) => req<ProbeResult>("/api/probe", { method: "POST", body: body({ url }) }),
   projects: () => req<Project[]>("/api/projects"),
   project: (id: string) => req<Project>(`/api/projects/${id}`),
-  create: (b: { url: string; setup?: Partial<Setup>; auto_run: boolean; live_minutes?: number }) =>
+  create: (b: { url: string; setup?: Partial<Setup>; auto_run: boolean; live_minutes?: number; download_only?: boolean; allow_duplicate?: boolean }) =>
     req<Project>("/api/projects", { method: "POST", body: body(b) }),
   remove: (id: string, exports_: boolean, cache: boolean) =>
     req(`/api/projects/${id}?delete_exports=${exports_}&delete_cache=${cache}`, { method: "DELETE" }),
@@ -196,14 +277,14 @@ export const api = {
   plan: (id: string, layout: LayoutCfg) => req<Plan>(`/api/projects/${id}/plan`, { method: "POST", body: body({ layout }) }),
   detectFacecam: (id: string) =>
     req<{ found: boolean; region?: Region; confidence?: number; method?: string; reason?: string }>(`/api/projects/${id}/detect-facecam`, { method: "POST" }),
-  preview: (id: string, b: { layout: LayoutCfg; caption: Partial<CaptionCfg>; t: number; sample_text?: string; hook_text?: string }) =>
+  preview: (id: string, b: { layout: LayoutCfg; caption: Partial<CaptionCfg>; t: number; sample_text?: string; hook_text?: string; overlays?: Overlay[] }) =>
     req<Blob>(`/api/projects/${id}/preview`, { method: "POST", body: body(b) }),
   clipWords: (id: string, cid: string) => req<{ w: string; start: number; end: number }[]>(`/api/projects/${id}/clips/${cid}/words`),
   patchClip: (id: string, cid: string, patch: unknown) =>
     req<Clip>(`/api/projects/${id}/clips/${cid}`, { method: "PATCH", body: body(patch) }),
   deleteClip: (id: string, cid: string) => req(`/api/projects/${id}/clips/${cid}`, { method: "DELETE" }),
   freeCache: (id: string) => req<{ freed_mb: number }>(`/api/projects/${id}/cache`, { method: "DELETE" }),
-  openFolder: (id: string) => req(`/api/projects/${id}/open-folder`, { method: "POST" }),
+  openFolder: (id: string, target: "exports" | "history" = "exports") => req(`/api/projects/${id}/open-folder?target=${target}`, { method: "POST" }),
 };
 
 export const src = {
@@ -211,6 +292,15 @@ export const src = {
   frame: (id: string, i: number) => `/api/projects/${id}/frame/${i}.jpg`,
   clip: (id: string, cid: string, v = 0) => `/api/projects/${id}/clips/${cid}/media?v=${v}`,
   thumb: (id: string, cid: string, v = 0) => `/api/projects/${id}/clips/${cid}/thumb?v=${v}`,
+  overlay: (file: string) => `/api/overlays/${file}`,
+  campaignClip: (id: string, cid: string, clip: string, v = 0) => `/api/projects/${id}/campaigns/${cid}/clips/${clip}/media?v=${Math.round(v)}`,
+  previewVideo: (id: string, cid: string, clip: string, v: string) => `/api/projects/${id}/campaigns/${cid}/clips/${clip}/preview/video?v=${v}`,
+  previewText: (id: string, cid: string, clip: string, text: string) =>
+    `/api/projects/${id}/campaigns/${cid}/clips/${clip}/preview/text?text=${encodeURIComponent(text)}`,
+  song: (cid: string, track: string) => `/api/campaigns/${cid}/song?track=${encodeURIComponent(track)}`,
+  campaignThumb: (id: string, cid: string, clip: string, v = 0) => `/api/projects/${id}/campaigns/${cid}/clips/${clip}/thumb?v=${Math.round(v)}`,
+  historyClip: (id: string, batch: string, cid: string) => `/api/projects/${id}/history/${batch}/${cid}/media`,
+  historyThumb: (id: string, batch: string, cid: string) => `/api/projects/${id}/history/${batch}/${cid}/thumb`,
   font: (file: string) => `/api/fonts/${encodeURIComponent(file)}`,
 };
 

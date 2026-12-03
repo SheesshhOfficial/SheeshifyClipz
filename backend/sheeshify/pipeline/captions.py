@@ -191,7 +191,10 @@ def build_ass(words: list[dict], clip_start: float, clip_end: float, caption: Ca
     hook_family, hook_bold = _family(hook.font or st["font"], "THEBOLDFONT")
     styles.append(
         f"Style: Hook,{hook_family},{int(hook.size)},{_ass_color(hook.color)},&H000000FF,{_ass_color(hook.box_color)},"
-        f"{_ass_color('#000000', alpha=140)},{-1 if hook_bold else 0},0,0,0,100,100,1,0,3,18,0,5,70,70,60,1")
+        f"{_ass_color('#000000', alpha=140)},{-1 if hook_bold else 0},0,0,0,100,100,1,0,3,18,0,5,70,70,60,1"
+        if hook.box else
+        f"Style: Hook,{hook_family},{int(hook.size)},{_ass_color(hook.color)},&H000000FF,{_ass_color('#000000')},"
+        f"{_ass_color('#000000', alpha=120)},{-1 if hook_bold else 0},0,0,0,100,100,0,0,1,5,2,5,70,70,60,1")
     out = [_header(styles)]
     y = int(1920 * st["pos_y"])
     events: list[str] = []
@@ -242,8 +245,8 @@ def build_ass(words: list[dict], clip_start: float, clip_end: float, caption: Ca
                     f"Dialogue: 1,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{{\\an5\\pos(540,{y})}}{text}")
 
     if hook_text and hook.enabled:
-        ht = clean_text(hook_text).upper()
-        wrapped = _wrap(ht, 18)
+        ht = clean_text(hook_text)
+        wrapped = _wrap(ht.upper() if hook.uppercase else ht, 18 if hook.uppercase else 24)
         end = min(hook.seconds, max(1.0, clip_end - clip_start - 0.2))
         hy = int(1920 * hook.pos_y)
         events.append(

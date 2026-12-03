@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ArrowRight, Link2, Loader2, Radio, Wand2, SlidersHorizontal, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowRight, FolderOpen, Link2, Loader2, Radio, Wand2, SlidersHorizontal, Trash2 } from "lucide-react";
 import { api, fmt, Meta, ProbeResult, Project } from "../api";
-import { Seg, statusChip, useToast, ACTIVE } from "../components/ui";
+import { Seg, statusChip, queueText, useToast, ACTIVE } from "../components/ui";
 
 export default function Home({ projects, refresh, meta, open }: {
   projects: Project[]; refresh: () => void; meta: Meta | null; open: (id: string) => void;
@@ -33,7 +33,8 @@ export default function Home({ projects, refresh, meta, open }: {
     setBusy(true);
     try {
       const setup = { language, ai: { ...(meta?.setup_defaults.ai ?? {}), context } } as never;
-      const p = await api.create({ url: url.trim(), setup, auto_run: mode === "auto", live_minutes: liveMinutes });
+      const p = await api.create({ url: url.trim(), setup, auto_run: mode === "auto", live_minutes: liveMinutes,
+                                   allow_duplicate: !!probe?.existing?.projects.length });
       setUrl(""); setProbe(null);
       refresh();
       open(p.id);
@@ -45,6 +46,8 @@ export default function Home({ projects, refresh, meta, open }: {
   };
 
   const isLive = probe?.live_status === "is_live";
+  const already = probe?.existing?.projects ?? [];
+  const before = probe?.existing?.remembered;
 
   return (
     <>
@@ -76,6 +79,30 @@ export default function Home({ projects, refresh, meta, open }: {
                   {isLive && <span className="chip bad" style={{ marginLeft: 8 }}><Radio size={12} /> LIVE</span>}
                 </div>
               </div>
+              {already.map((x) => (
+                <div key={x.id} className="card row sp" style={{ borderColor: "var(--warn)", padding: 14 }}>
+                  <div className="row" style={{ minWidth: 0 }}>
+                    <AlertTriangle size={18} color="var(--warn)" style={{ flex: "none" }} />
+                    <div style={{ minWidth: 0 }}>
+                      <b>This link is already in your project "{x.title}"</b>
+                      <div className="small muted">{x.clips} clips{x.folder_name ? ` · folder: ${x.folder_name}` : ""} · added {new Date(x.created_at * 1000).toLocaleDateString()}</div>
+                    </div>
+                  </div>
+                  <button className="btn primary sm" onClick={() => open(x.id)}><ArrowRight size={14} /> Go to project</button>
+                </div>
+              ))}
+              {before && (
+                <div className="card row" style={{ borderColor: "var(--info)", padding: 14 }}>
+                  <FolderOpen size={18} color="var(--info)" style={{ flex: "none" }} />
+                  <div style={{ minWidth: 0 }}>
+                    <b>You used this link before</b> (that project was removed from the list)
+                    <div className="small muted" style={{ overflowWrap: "anywhere" }}>
+                      {before.folder_name ? `Folder: ${before.folder_name}${before.folder_exists ? " (its clips are still on disk)" : " (no longer on disk)"}` : "No clips were exported."}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="row wrap" style={{ gap: 22 }}>
                 <div className="field">
                   <label>Caption language</label>
@@ -100,9 +127,9 @@ export default function Home({ projects, refresh, meta, open }: {
                 <input className="input" value={context} onChange={(e) => setContext(e.target.value)} />
               </div>
               <div className="row">
-                <button className="btn primary" disabled={busy} onClick={create}>
+                <button className={"btn" + (already.length ? "" : " primary")} disabled={busy} onClick={create}>
                   {busy ? <Loader2 size={16} className="spin" /> : <Wand2 size={16} />}
-                  {mode === "auto" ? "Start full auto" : "Download & set up"}
+                  {already.length ? "Add again anyway" : mode === "auto" ? "Start full auto" : "Download & set up"}
                 </button>
                 <span className="muted small">
                   {mode === "auto" ? "Facecam and layout are detected for you." : "You'll draw the facecam & gameplay area while it downloads."}
@@ -126,8 +153,8 @@ export default function Home({ projects, refresh, meta, open }: {
       ) : (
         <div className="pgrid">
           {projects.map((p) => {
-            const chip = statusChip(p.status);
-            const running = ACTIVE.includes(p.status);
+            const chip = statusChip(p.status, p.queue);
+            const running = ACTIVE.includes(p.status) && p.status !== "queued";
             const done = p.clips.filter((c) => c.status === "done").length;
             return (
               <div key={p.id} className="pcard" onClick={() => open(p.id)}>
@@ -141,10 +168,10 @@ export default function Home({ projects, refresh, meta, open }: {
                     <span>{p.uploader ?? p.platform}</span>
                     <span>{p.clips.length ? `${done}/${p.clips.length} clips` : "no clips yet"}</span>
                   </div>
-                  {(running || p.status === "awaiting_setup") && (
+                  {(running || p.status === "queued" || p.status === "awaiting_setup") && (
                     <div>
                       <div className="progress"><i style={{ width: `${Math.round(p.progress * 100)}%` }} /></div>
-                      <div className="small muted" style={{ marginTop: 6 }}>{p.message}</div>
+                      <div className="small muted" style={{ marginTop: 6 }}>{p.queue ? queueText(p.queue) : p.message}</div>
                     </div>
                   )}
                   {p.status === "error" && <div className="small" style={{ color: "var(--bad)" }}>{p.error}</div>}

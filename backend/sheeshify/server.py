@@ -10,15 +10,15 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, config, llm, media, store
+from . import __version__, api_extra, config, history, links, llm, media, publish, store
 from .engine import get_engine
-from .pipeline import captions, facecam, layout, render, transcribe
-from .schemas import CaptionCfg, ClipPatch, LayoutCfg, Setup
+from .pipeline import captions, facecam, layout, overlays, render, transcribe
+from .schemas import CaptionCfg, ClipPatch, CustomCfg, LayoutCfg, Overlay, Setup
 
 # Windows maps .js/.css via the registry, which is often wrong (text/plain breaks module scripts).
 import mimetypes
@@ -28,11 +28,16 @@ for _ext, _type in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".
     mimetypes.add_type(_type, _ext)
 
 app = FastAPI(title="SheeshifyClipz", version=__version__)
+app.include_router(api_extra.router)
 UI_DIST = config.ROOT / "ui" / "dist"
 
 
 @app.on_event("startup")
 def _startup() -> None:
+    try:
+        links.backfill()
+    except Exception:  # noqa: BLE001 - remembering old links is a nicety, never a reason not to start
+        pass
     get_engine().resume_pending()
 
 
@@ -162,7 +167,8 @@ class ProbeBody(BaseModel):
 def probe(body: ProbeBody) -> dict:
     from .pipeline import download
     try:
-        return download.probe(body.url.strip())
+        meta_ = download.probe(body.url.strip())
+        return {**meta_, "existing": links.lookup(body.url.strip(), meta_.get("id"))}
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except Exception as exc:  # noqa: BLE001
@@ -174,11 +180,14 @@ class CreateBody(BaseModel):
     setup: dict = {}
     auto_run: bool = False
     live_minutes: int = 10
+    download_only: bool = False      # just fetch the video (used by the Personalized section)
+    allow_duplicate: bool = False
 
 
 def _light(p: dict) -> dict:
     q = {k: v for k, v in p.items() if k not in ("log",)}
     q["log"] = p.get("log", [])[-6:]
+    q["queue"] = get_engine().queue_info(p["id"]) if p.get("status") == "queued" else None
     return q
 
 
@@ -192,6 +201,9 @@ def create_project(body: CreateBody) -> dict:
         meta_ = download.probe(url)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, str(exc)[:300])
+    existing = links.lookup(url, meta_.get("id"))["projects"]
+    if existing and not body.allow_duplicate:
+        raise HTTPException(409, f"This link is already in your project \"{existing[0]['title']}\"")
     defaults = config.load_settings().get("setup_defaults") or {}
     merged = config._deep_merge(Setup().model_dump(), config._deep_merge(defaults, body.setup))
     setup = Setup.model_validate(merged)
@@ -199,7 +211,8 @@ def create_project(body: CreateBody) -> dict:
     proj = store.new_project(url, meta_, setup, body.auto_run)
     proj["live_minutes"] = body.live_minutes
     store.save(proj)
-    get_engine().submit(proj["id"], "run")
+    links.record(url, proj.get("video_id"), proj["title"], proj["id"])
+    get_engine().submit(proj["id"], "fetch" if body.download_only else "run")
     return _light(store.load(proj["id"]) or proj)
 
 
@@ -219,7 +232,8 @@ def _get(pid: str) -> dict:
 def get_project(pid: str) -> dict:
     p = _get(pid)
     p["busy"] = get_engine().is_busy(pid)
-    return p
+    p["queue"] = get_engine().queue_info(pid) if p["status"] == "queued" else None
+    return publish.decorate(p)
 
 
 @app.delete("/api/projects/{pid}")
@@ -277,8 +291,24 @@ def put_setup(pid: str, body: dict = Body(...)) -> dict:
         setup = Setup.model_validate(merged)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(422, str(exc)[:400])
+    before = Setup.model_validate(store.load(pid)["setup"]).custom
     p = store.update(pid, lambda x: x.update(setup=setup.model_dump()))
+    if setup.custom != before:
+        _custom_changed(p, before, setup.custom)
     return p["setup"]
+
+
+def _custom_changed(proj: dict, before: CustomCfg, after: CustomCfg) -> None:
+    """Remember the endings for new videos (when asked to) and refresh this video's publish kit."""
+    remembered = (config.load_settings().get("setup_defaults") or {}).get("custom")
+    if after.for_new_videos:
+        config.save_settings({"setup_defaults": {"custom": after.model_dump()}})
+    elif remembered and remembered == before.model_dump():
+        # switched off for the text that was being carried over: stop carrying it (leave other videos' text alone)
+        config.save_settings({"setup_defaults": {"custom": CustomCfg().model_dump()}})
+    folder = proj.get("export_folder")
+    if folder and Path(folder).exists() and not get_engine().is_busy(proj["id"]):
+        publish.write_kit(Path(folder), proj)      # no re-render needed: only the text changes
 
 
 @app.post("/api/projects/{pid}/confirm")
@@ -364,6 +394,25 @@ def clip_thumb(pid: str, cid: str) -> FileResponse:
     return _file(c.get("thumb"), "image/jpeg")
 
 
+def _history_clip(p: dict, batch_id: str, cid: str) -> dict:
+    for batch in p.get("history", []):
+        if batch["id"] == batch_id:
+            for c in batch["clips"]:
+                if c["id"] == cid:
+                    return c
+    raise HTTPException(404, "Clip not found in history")
+
+
+@app.get("/api/projects/{pid}/history/{batch_id}/{cid}/media")
+def history_media(pid: str, batch_id: str, cid: str) -> FileResponse:
+    return _file(_history_clip(_get(pid), batch_id, cid).get("file"), "video/mp4")
+
+
+@app.get("/api/projects/{pid}/history/{batch_id}/{cid}/thumb")
+def history_thumb(pid: str, batch_id: str, cid: str) -> FileResponse:
+    return _file(_history_clip(_get(pid), batch_id, cid).get("thumb"), "image/jpeg")
+
+
 @app.get("/api/fonts/{name}")
 def font_file(name: str) -> FileResponse:
     f = config.FONTS / Path(name).name
@@ -375,6 +424,28 @@ def _clip(p: dict, cid: str) -> dict:
         if c["id"] == cid:
             return c
     raise HTTPException(404, "Clip not found")
+
+
+# ------------------------------------------------------------------ overlays
+
+@app.post("/api/overlays")
+def upload_overlay(file: UploadFile = File(...)) -> dict:
+    data = file.file.read(overlays.MAX_BYTES + 1)
+    try:
+        return overlays.save(data, file.filename or "overlay.png")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/overlays")
+def list_overlays() -> list[dict]:
+    return overlays.list_all()
+
+
+@app.get("/api/overlays/{name}")
+def overlay_file(name: str) -> FileResponse:
+    p = overlays.path(name)
+    return _file(str(p) if p else None, "image/png")
 
 
 # ------------------------------------------------------------------ layout / preview
@@ -411,6 +482,7 @@ class PreviewBody(BaseModel):
     sample_text: Optional[str] = "THIS IS HOW YOUR CAPTIONS LOOK"
     hook_text: Optional[str] = None
     clip_id: Optional[str] = None
+    overlays: Optional[list[Overlay]] = None    # unsaved overlay positions from the editor
 
 
 @app.post("/api/projects/{pid}/preview")
@@ -420,6 +492,8 @@ def preview(pid: str, body: PreviewBody) -> Response:
     if not src:
         raise HTTPException(409, "Source video is not ready yet")
     setup = Setup.model_validate(p["setup"])
+    if body.overlays is not None:
+        setup.overlays = body.overlays
     lay = LayoutCfg.model_validate(body.layout)
     cap = CaptionCfg.model_validate({**setup.caption.model_dump(), **body.caption})
     out = config.WORK / "previews" / f"{uuid.uuid4().hex[:8]}.jpg"
@@ -468,6 +542,8 @@ def patch_clip(pid: str, cid: str, body: ClipPatch) -> dict:
         for c in x["clips"]:
             if c["id"] != cid:
                 continue
+            if c.get("file") and not c.get("rendered_as"):
+                c["rendered_as"] = history.snapshot(c)      # remember what the current video was before editing
             for k, v in data.items():
                 if k in ("layout", "caption") and v is not None:
                     c[k] = v
@@ -497,7 +573,9 @@ def delete_clip(pid: str, cid: str) -> dict:
 @app.post("/api/projects/{pid}/open-folder")
 def open_folder(pid: str, target: str = "exports") -> dict:
     p = _get(pid)
-    path = Path(p["export_folder"]) if target == "exports" and p.get("export_folder") else Path(config.load_settings()["export_dir"])
+    path = Path(p["export_folder"]) if target in ("exports", "history") and p.get("export_folder") else Path(config.load_settings()["export_dir"])
+    if target == "history" and p.get("export_folder"):
+        path = path / history.FOLDER
     path.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         os.startfile(str(path))  # noqa: S606
@@ -508,8 +586,18 @@ def open_folder(pid: str, target: str = "exports") -> dict:
 
 # ------------------------------------------------------------------ static UI
 
+class FreshPage(StaticFiles):
+    """index.html names the current build, so it must be checked every time (the assets have unique names)."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        if str(args[0]).endswith(".html"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if UI_DIST.exists():
-    app.mount("/", StaticFiles(directory=str(UI_DIST), html=True), name="ui")
+    app.mount("/", FreshPage(directory=str(UI_DIST), html=True), name="ui")
 else:
     @app.get("/")
     def _root() -> JSONResponse:

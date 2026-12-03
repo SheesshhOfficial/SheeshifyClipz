@@ -1,6 +1,7 @@
 """Provider-agnostic LLM client: Anthropic native + any OpenAI-compatible endpoint."""
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Optional
@@ -32,18 +33,32 @@ def resolve(provider: Optional[str], model: Optional[str] = None) -> Optional[di
     return cfg
 
 
-def complete(cfg: dict, system: str, user: str, max_tokens: int = 4096, timeout: float = 180.0) -> str:
+def complete(cfg: dict, system: str, user: str, max_tokens: int = 4096, timeout: float = 180.0,
+             images: Optional[list[bytes]] = None) -> str:
+    """`images` are JPEG bytes shown to the model with the user message (needs a vision model)."""
     if cfg["kind"] == "anthropic":
-        return _anthropic(cfg, system, user, max_tokens, timeout)
-    return _openai(cfg, system, user, max_tokens, timeout)
+        return _anthropic(cfg, system, user, max_tokens, timeout, images)
+    return _openai(cfg, system, user, max_tokens, timeout, images)
 
 
-def _anthropic(cfg: dict, system: str, user: str, max_tokens: int, timeout: float) -> str:
+def _content(user: str, images: Optional[list[bytes]], kind: str):
+    if not images:
+        return user
+    parts: list[dict] = []
+    for jpg in images:
+        data = base64.b64encode(jpg).decode()
+        parts.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}} if kind == "anthropic"
+                     else {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
+    parts.append({"type": "text", "text": user})
+    return parts
+
+
+def _anthropic(cfg: dict, system: str, user: str, max_tokens: int, timeout: float, images=None) -> str:
     r = httpx.post(
         cfg["base_url"].rstrip("/") + "/v1/messages",
         headers={"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01", "content-type": "application/json"},
         json={"model": cfg["model"], "max_tokens": max_tokens, "temperature": cfg["temperature"],
-              "system": system, "messages": [{"role": "user", "content": user}]},
+              "system": system, "messages": [{"role": "user", "content": _content(user, images, "anthropic")}]},
         timeout=timeout,
     )
     if r.status_code >= 400:
@@ -51,14 +66,14 @@ def _anthropic(cfg: dict, system: str, user: str, max_tokens: int, timeout: floa
     return "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
 
 
-def _openai(cfg: dict, system: str, user: str, max_tokens: int, timeout: float) -> str:
+def _openai(cfg: dict, system: str, user: str, max_tokens: int, timeout: float, images=None) -> str:
     headers = {"content-type": "application/json"}
     if cfg["api_key"]:
         headers["authorization"] = f"Bearer {cfg['api_key']}"
     if cfg["name"] == "openrouter":
         headers["x-title"] = "SheeshifyClipz"
     body = {"model": cfg["model"], "temperature": cfg["temperature"],
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": _content(user, images, "openai")}]}
     # newer OpenAI models want max_completion_tokens, everyone else max_tokens
     body["max_completion_tokens" if cfg["name"] == "openai" else "max_tokens"] = max_tokens
     # NVIDIA Nemotron "thinking" mode takes minutes and often never reaches the JSON answer; turn it off

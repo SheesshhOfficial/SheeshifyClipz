@@ -54,7 +54,9 @@ class CaptionCfg(BaseModel):
 class HookCfg(BaseModel):
     model_config = ConfigDict(extra="ignore")
     enabled: bool = True
-    seconds: float = Field(3.0, ge=1, le=8)
+    seconds: float = Field(3.0, ge=1, le=600)
+    box: bool = True                # filled box behind the text (off: outlined text)
+    uppercase: bool = True
     pos_y: float = Field(0.1, ge=0.04, le=0.9)
     size: float = Field(74, ge=30, le=140)
     color: str = "#FFFFFF"
@@ -65,6 +67,7 @@ class HookCfg(BaseModel):
 class ExtrasCfg(BaseModel):
     model_config = ConfigDict(extra="ignore")
     loudnorm: bool = True
+    audio: Literal["keep", "low", "mute"] = "keep"
     punch_zoom: bool = False
     progress_bar: bool = True
     thumbnail: bool = True
@@ -80,6 +83,27 @@ class AICfg(BaseModel):
     title_style: Literal["viral", "clean"] = "viral"   # viral: CAPS word + emojis + #tags like top Shorts
 
 
+class Overlay(BaseModel):
+    """A user PNG drawn on every clip. x/y = centre as a share of the 9:16 canvas, width = share of its width."""
+    model_config = ConfigDict(extra="ignore")
+    file: str = Field(pattern=r"^[0-9a-f]{16}\.png$")
+    name: str = Field("", max_length=120)
+    x: float = Field(0.5, ge=-0.5, le=1.5)
+    y: float = Field(0.5, ge=-0.5, le=1.5)
+    width: float = Field(0.35, ge=0.03, le=2.0)
+    opacity: float = Field(1.0, ge=0.05, le=1.0)
+    above_captions: bool = False
+    enabled: bool = True
+
+
+class CustomCfg(BaseModel):
+    """Text appended to every clip's title and description when publishing."""
+    model_config = ConfigDict(extra="ignore")
+    title_suffix: str = Field("", max_length=80)
+    description_suffix: str = Field("", max_length=3000)
+    for_new_videos: bool = True
+
+
 class Setup(BaseModel):
     """Everything configured once per video. Editable at any time, then re-run."""
     model_config = ConfigDict(extra="ignore")
@@ -88,7 +112,10 @@ class Setup(BaseModel):
     caption: CaptionCfg = CaptionCfg()
     hook: HookCfg = HookCfg()
     extras: ExtrasCfg = ExtrasCfg()
+    overlays: list[Overlay] = Field(default_factory=list, max_length=8)
+    custom: CustomCfg = CustomCfg()
     ai: AICfg = AICfg()
+    footage: Literal["gameplay", "any"] = "gameplay"   # gameplay: only moments with the game on screen
     clip_count: int = Field(5, ge=0, le=30)   # 0 = automatic (about one per 6 minutes)
     min_len: float = Field(20, ge=8, le=120)
     max_len: float = Field(55, ge=10, le=180)

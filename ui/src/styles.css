@@ -165,6 +165,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .toast.ok { border-color: rgba(61, 220, 151, 0.4); }
 @keyframes pop { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
 
+/* ---------- overlay handles on the preview ---------- */
+.ovl-layer { position: absolute; inset: 0; pointer-events: none; touch-action: none; }
+.ovl-box { position: absolute; pointer-events: auto; cursor: move; border: 1px dashed rgba(255, 255, 255, 0.45); border-radius: 3px; touch-action: none; }
+.ovl-box.on { border: 2px solid var(--accent); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
+.ovl-handle { position: absolute; width: 14px; height: 14px; background: #fff; border: 2px solid var(--accent); border-radius: 4px; }
+.ovl-thumb { width: 54px; height: 54px; object-fit: contain; border-radius: 9px; border: 1px solid var(--line-2); padding: 3px; cursor: pointer;
+  background: repeating-conic-gradient(#2a2a3a 0 25%, #1a1a26 0 50%) 0 / 12px 12px; }
+.ovl-thumb.on { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 107, 255, 0.25); }
+
 /* ---------- home ---------- */
 .hero {
   background: radial-gradient(900px 300px at 15% -20%, rgba(139, 107, 255, 0.28), transparent 60%),

@@ -17,10 +17,13 @@ Needs: Windows 10/11, Python 3.12, Node 20+, FFmpeg and Deno on PATH
 ## How it works
 
 1. **Paste a link** on Projects. Choose caption language and *Review setup first* or *Full auto*.
-2. **Setup** (once per video, editable any time): the video downloads while you work. The facecam is auto-detected;
+2. **Setup** (once per video, editable any time; **Custom details** adds your own text to the end of every title and
+   description, optionally on every new video): the video downloads while you work. The facecam is auto-detected;
    draw/adjust the facecam and gameplay rectangles on a real frame, pick a layout, caption style, hook, extras, clip
    count/length and the AI picker. A live 9:16 preview mirrors the render; **Exact** renders the true frame.
-3. **Find clips**: audio loudness, on-screen motion, speech density and hype words create candidate moments; if an AI
+   **Overlays:** add PNGs (logo, frame, sticker), drag and resize them on the preview, set opacity and whether they
+   sit above or below the captions.
+3. **Find clips** (default **Gameplay only**: it checks the picture and skips chatting / break screens): audio loudness, on-screen motion, speech density and hype words create candidate moments; if an AI
    provider is configured it reads the transcript around each one, picks exact start/end sentences, scores it and writes
    title / hook / description / hashtags. Without a key it falls back to local scoring.
 4. **Edit**: trim, retitle, fix caption words, give a clip its own layout, re-render one clip or all.
@@ -29,6 +32,23 @@ Needs: Windows 10/11, Python 3.12, Node 20+, FFmpeg and Deno on PATH
    - `subtitles/NN_title.srt`
    - `PUBLISH_KIT.md`, `publish_kit.json` (titles, descriptions, hashtags, scores)
    - `source_link.url`, `transcript.txt/json`, `setup.json`
+   - `clipshistory/<date_time>/`: earlier versions (with their subtitles and publish kit). **Find new clips** and every
+     re-render move the current files there instead of replacing them; they are listed in the **History** tab.
+     Only **Delete clip** removes a file for good.
+
+## Projects, storage, personalized campaigns
+
+- Pasting a link you already used says which project (or old folder) it is in, with **Go to project**.
+- Each project has a **Storage** tab: source video name / location / size with delete and download-again, then every
+  other file it keeps.
+- **Personalized** makes campaign clips (DJ Tunez, 310babii) that follow each brief. A vision model (NVIDIA, Groq or
+  OpenRouter key) looks at frames to choose moments and rejects maps, menus, adult venues and other unsafe content.
+  The stream audio is muted and the campaign song (kept in `data/songs/`, from the artist's official upload) is
+  played over it. A `_silent` copy is saved next to each clip: upload that one and attach the official sound in
+  Instagram / TikTok, because both briefs only pay for the platform sound. Opening a clip shows a **live preview**:
+  move *Song starts at*, switch songs or type text and it changes at once; save a start point as the song's default;
+  pick from 10 AI text ideas. **Render final file** writes the result. Clips and a posting kit land in
+  `Exports/Personalized/<campaign>/<video>/`. Watch every clip before posting.
 
 ## AI providers
 

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ExternalLink, FolderOpen, Loader2, RotateCcw, Square, Check, Film, SlidersHorizontal, Activity } from "lucide-react";
+import { ArrowLeft, ExternalLink, FolderOpen, Loader2, RotateCcw, Square, Check, Film, SlidersHorizontal, Activity, History as HistoryIcon, HardDrive } from "lucide-react";
 import { api, Meta, Project } from "../api";
-import { statusChip, useToast, ACTIVE } from "../components/ui";
+import { statusChip, queueText, useToast, ACTIVE } from "../components/ui";
 import Clips from "./Clips";
+import History from "./History";
+import Storage from "./Storage";
 import Setup from "./Setup";
 
 const STEPS: { id: string; label: string }[] = [
@@ -13,7 +15,7 @@ const STEPS: { id: string; label: string }[] = [
 export default function ProjectView({ id, meta, back, refreshList }: { id: string; meta: Meta | null; back: () => void; refreshList: () => void }) {
   const toast = useToast();
   const [p, setP] = useState<Project | null>(null);
-  const [tab, setTab] = useState<"overview" | "setup" | "clips" | null>(null);
+  const [tab, setTab] = useState<"overview" | "setup" | "clips" | "history" | "storage" | null>(null);
   const [gone, setGone] = useState(false);
 
   const load = useCallback(async () => {
@@ -33,7 +35,7 @@ export default function ProjectView({ id, meta, back, refreshList }: { id: strin
   if (gone) return <div className="card empty"><h2>Project not found</h2><button className="btn" onClick={back}>Back to projects</button></div>;
   if (!p) return <div className="sk" style={{ height: 240 }} />;
 
-  const chip = statusChip(p.status);
+  const chip = statusChip(p.status, p.queue);
   const running = ACTIVE.includes(p.status);
   const done = p.clips.filter((c) => c.status === "done").length;
   const t = tab ?? "overview";
@@ -45,7 +47,7 @@ export default function ProjectView({ id, meta, back, refreshList }: { id: strin
       <div className="page-head">
         <div style={{ minWidth: 0 }}>
           <div className="row" style={{ marginBottom: 6 }}>
-            <span className={"chip " + chip.cls}>{running && <Loader2 size={11} className="spin" />}{chip.label}</span>
+            <span className={"chip " + chip.cls}>{running && p.status !== "queued" && <Loader2 size={11} className="spin" />}{chip.label}</span>
             {p.live_status === "is_live" && <span className="chip bad">LIVE capture</span>}
             <span className="chip">{p.setup.language === "hinglish" ? "Hinglish" : p.setup.language === "auto" ? "Auto language" : "English"}</span>
           </div>
@@ -74,7 +76,7 @@ export default function ProjectView({ id, meta, back, refreshList }: { id: strin
           </div>
           <div className="progress"><i style={{ width: `${Math.round(p.progress * 100)}%` }} /></div>
           <div className="row sp" style={{ marginTop: 8 }}>
-            <span className="muted small">{p.status === "error" ? <span style={{ color: "var(--bad)" }}>{p.error}</span> : p.message}</span>
+            <span className="muted small">{p.status === "error" ? <span style={{ color: "var(--bad)" }}>{p.error}</span> : p.queue ? queueText(p.queue) : p.message}</span>
             <span className="small faint">{Math.round(p.progress * 100)}%</span>
           </div>
         </div>
@@ -84,6 +86,10 @@ export default function ProjectView({ id, meta, back, refreshList }: { id: strin
         <button className={"tab" + (t === "overview" ? " on" : "")} onClick={() => setTab("overview")}><Activity size={15} /> Activity</button>
         <button className={"tab" + (t === "setup" ? " on" : "")} onClick={() => setTab("setup")}><SlidersHorizontal size={15} /> Setup</button>
         <button className={"tab" + (t === "clips" ? " on" : "")} onClick={() => setTab("clips")}><Film size={15} /> Clips {p.clips.length ? `(${done}/${p.clips.length})` : ""}</button>
+        <button className={"tab" + (t === "history" ? " on" : "")} onClick={() => setTab("history")}>
+          <HistoryIcon size={15} /> History {p.history?.length ? `(${p.history.reduce((n, b) => n + b.clips.length, 0)})` : ""}
+        </button>
+        <button className={"tab" + (t === "storage" ? " on" : "")} onClick={() => setTab("storage")}><HardDrive size={15} /> Storage</button>
       </div>
 
       {t === "overview" && (
@@ -115,6 +121,8 @@ export default function ProjectView({ id, meta, back, refreshList }: { id: strin
       )}
       {t === "setup" && <Setup project={p} meta={meta} onProject={() => { load(); refreshList(); }} />}
       {t === "clips" && <Clips project={p} meta={meta} onProject={() => { load(); refreshList(); }} />}
+      {t === "history" && <History project={p} />}
+      {t === "storage" && <Storage project={p} onProject={() => { load(); refreshList(); }} />}
     </>
   );
 }

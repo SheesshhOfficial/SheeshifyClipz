@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -191,6 +192,60 @@ def video_encoder_args(pref: str = "auto", quality: str = "high") -> list[str]:
     crf = {"high": "17", "balanced": "21"}.get(quality, "17")
     return ["-c:v", "libx264", "-preset", "fast", "-crf", crf, "-profile:v", "high",
             "-pix_fmt", "yuv420p", "-g", "120"]
+
+
+def needs_index(path: Path) -> bool:
+    """True when jumping to a time means reading the file from the start: fragmented MP4 (how some Twitch VODs
+    arrive) or a raw MPEG-TS stream under an .mp4 name. A normal MP4 has one media block plus an index."""
+    with open(path, "rb") as f:
+        head = f.read(189)
+        if len(head) == 189 and head[0] == 0x47 and head[188] == 0x47:
+            return True
+        if head[4:8] != b"ftyp":
+            return False
+        size, pos = path.stat().st_size, 0
+        for _ in range(40):                       # walk the top-level boxes until the media data starts
+            f.seek(pos)
+            box = f.read(16)
+            if len(box) < 8:
+                break
+            length, name = int.from_bytes(box[:4], "big"), box[4:8]
+            if length == 1:
+                length = int.from_bytes(box[8:16], "big")
+            if name == b"moof":
+                return True
+            if name == b"mdat" or length < 8:
+                break
+            pos += length
+            if pos >= size:
+                break
+    return False
+
+
+def make_seekable(path: Path, cancel: Optional[CancelToken] = None,
+                  on_progress: Optional[Callable[[float], None]] = None, duration: float = 0.0) -> Path:
+    """Rewrite `path` as an indexed MP4 (stream copy: no re-encode, no quality change). Returns the file to use."""
+    need = path.stat().st_size
+    if shutil.disk_usage(path.parent).free < need * 1.05:
+        raise RuntimeError(f"Not enough free disk space to prepare this video: about {need * 1.05 / 1e9:.0f} GB needed")
+    tmp = path.with_name(path.stem + ".indexing.mp4")
+    try:
+        run([ffmpeg_bin(), "-y", "-v", "error", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+             "-f", "mp4", str(tmp)], cancel, on_progress=on_progress, total=duration)
+        made = probe(tmp)["duration"]
+        if duration and made < duration * 0.98:      # never replace a whole video with a cut-off copy
+            raise RuntimeError(f"Preparing the video stopped early ({fmt_ts(made)} of {fmt_ts(duration)})")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return path
+            except OSError:                           # something is still reading the old file
+                time.sleep(1 + attempt)
+        final = path.with_name(path.stem + "_indexed.mp4")
+        os.replace(tmp, final)
+        return final
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def safe_name(text: str, limit: int = 80) -> str:

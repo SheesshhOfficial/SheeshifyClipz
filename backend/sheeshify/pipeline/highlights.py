@@ -18,6 +18,7 @@ import numpy as np
 from .. import llm
 from ..media import fmt_ts
 from ..schemas import Setup
+from . import gameplay
 from .signals import HOP
 
 HYPE = [
@@ -117,7 +118,7 @@ def _find_peaks(act: np.ndarray, min_sep_s: float, limit: int, lo: int, hi: int)
     w = int(5 / HOP)
     for i in range(max(lo, 1), min(hi, n - 1)):
         seg = act[max(0, i - w): i + w + 1]
-        if act[i] >= thr and act[i] == seg.max():
+        if act[i] >= thr and act[i] > 0 and act[i] == seg.max():
             cand.append(i)
     cand.sort(key=lambda i: act[i], reverse=True)
     picked: list[int] = []
@@ -150,8 +151,27 @@ def _snap_end(units: list[dict], t: float, fwd: float = 9.0) -> float:
     return t
 
 
-def make_candidates(curve: dict, units: list[dict], duration: float, setup: Setup, want: int) -> list[dict]:
-    act = curve["act"]
+def _run_around(allowed: np.ndarray, i: int) -> tuple[float, float]:
+    """Start and end time of the unbroken allowed stretch containing grid point i, 4 s in from each side."""
+    a = b = i
+    while a > 0 and allowed[a - 1]:
+        a -= 1
+    while b < len(allowed) - 1 and allowed[b + 1]:
+        b += 1
+    margin = 4.0 if (b - a) * HOP > 30 else 0.0
+    return (a * HOP + (margin if a > 0 else 0.0)), ((b + 1) * HOP - (margin if b < len(allowed) - 1 else 0.0))
+
+
+def _allowed_share(allowed: Optional[np.ndarray], start: float, end: float) -> float:
+    if allowed is None:
+        return 1.0
+    part = allowed[int(start / HOP): max(int(end / HOP), int(start / HOP) + 1)]
+    return float(part.mean()) if len(part) else 0.0
+
+
+def make_candidates(curve: dict, units: list[dict], duration: float, setup: Setup, want: int,
+                    allowed: Optional[np.ndarray] = None) -> list[dict]:
+    act = curve["act"] if allowed is None else np.where(allowed, curve["act"], 0.0)
     lo = int((setup.range_start or 0) / HOP)
     hi = min(len(act), int((setup.range_end or duration) / HOP))
     peaks = _find_peaks(act, 14.0, max(want * 4, 14), lo, hi)
@@ -171,6 +191,14 @@ def make_candidates(curve: dict, units: list[dict], duration: float, setup: Setu
         end = min(end, duration, setup.range_end or duration)
         if end - start < setup.min_len * 0.6:
             end = min(duration, start + setup.min_len)
+        if allowed is not None:                      # the whole clip must stay inside the gameplay stretch
+            first, last = _run_around(allowed, i)
+            start, end = max(start, first), min(end, last)
+            if end - start < setup.min_len:
+                start = max(first, min(start, end - target))
+                end = min(last, max(end, start + target))
+            if end - start < setup.min_len * 0.8:
+                continue
         if end - start < 6:
             continue
         a, b = int(start / HOP), max(int(end / HOP), int(start / HOP) + 1)
@@ -262,6 +290,11 @@ TITLE_VIRAL = ("Write titles like the top GTA / gaming Shorts: 40-80 characters,
 TITLE_CLEAN = "Titles are punchy, under 70 characters, no emojis, no hashtags, no clickbait lies."
 
 
+GAMEPLAY_FOCUS = ("FOCUS: GAMEPLAY. Every candidate has the game on screen. Prefer moments about what is happening IN "
+                  "the game (action, chases, shootouts, driving, missions, crashes, fails, wins, reactions to game events). "
+                  "Score giveaways, chat reading, sub goals, sponsor talk and stream housekeeping very low.\n")
+
+
 def _prompt(cands: list[dict], units: list[dict], proj_title: str, setup: Setup, want: int,
             pad: float = 14.0, unit_chars: int = 260) -> str:
     blocks = []
@@ -283,6 +316,7 @@ def _prompt(cands: list[dict], units: list[dict], proj_title: str, setup: Setup,
                  else "Write the title, hook and description in English.")
     return (
         f"VIDEO: {proj_title}\nCONTENT: {setup.ai.context}\n{lang_note}\n"
+        f"{GAMEPLAY_FOCUS if setup.footage == 'gameplay' else ''}"
         f"{('EXTRA INSTRUCTIONS: ' + setup.ai.instructions) if setup.ai.instructions else ''}\n"
         f"Return {want} clips from the candidates below, best first (fewer only if the rest are truly unusable).\n\n"
         "Return JSON of this exact shape:\n"
@@ -337,7 +371,7 @@ def _ask(cfg: dict, system: str, cands: list[dict], units: list[dict], proj_titl
 
 
 def rerank_with_llm(cfg: dict, cands: list[dict], units: list[dict], proj_title: str, setup: Setup,
-                    want: int, duration: float) -> list[dict]:
+                    want: int, duration: float, allowed: Optional[np.ndarray] = None) -> list[dict]:
     system = SYSTEM_PROMPT.format(min_len=setup.min_len, max_len=setup.max_len,
                                   title_rules=TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN)
     pool, data = _ask(cfg, system, cands, units, proj_title, setup, want)
@@ -361,7 +395,8 @@ def rerank_with_llm(cfg: dict, cands: list[dict], units: list[dict], proj_title:
         su, eu = by_unit.get(it.get("start_unit")), by_unit.get(it.get("end_unit"))
         if su and eu and eu["end"] > su["start"]:
             s2, e2 = max(0.0, su["start"] - 0.15), min(duration, eu["end"] + 0.35)
-            if setup.min_len * 0.7 <= e2 - s2 <= setup.max_len * 1.15 and s2 <= base["peak"] <= e2:
+            if (setup.min_len * 0.7 <= e2 - s2 <= setup.max_len * 1.15 and s2 <= base["peak"] <= e2
+                    and _allowed_share(allowed, s2, e2) >= 0.95):       # the model may not wander off the gameplay
                 start, end = round(s2, 2), round(e2, 2)
         llm_score = float(it.get("score") or 0)
         sub = it.get("scores") if isinstance(it.get("scores"), dict) else {}
@@ -382,12 +417,15 @@ def auto_count(duration: float) -> int:
 
 
 def pick(transcript: dict, audio: Optional[dict], motion: Optional[dict], duration: float, setup: Setup,
-         proj: dict, log: Callable[[str], None], progress: Callable[[float, str], None]) -> list[dict]:
+         proj: dict, log: Callable[[str], None], progress: Callable[[float, str], None],
+         scenes: Optional[dict] = None) -> list[dict]:
     units = make_units(transcript)
     want = setup.clip_count or auto_count(duration)
     progress(0.1, "Scoring the whole video")
     curve = build_curve(duration, audio, motion if setup.ai.use_visual else None, units, transcript)
-    cands = make_candidates(curve, units, duration, setup, want)
+    on_screen = gameplay.mask(scenes, curve["n"], HOP)
+    allowed = on_screen if setup.footage == "gameplay" else None
+    cands = make_candidates(curve, units, duration, setup, want, allowed)
     log(f"Found {len(cands)} candidate moments")
     if not cands:
         return []
@@ -396,7 +434,7 @@ def pick(transcript: dict, audio: Optional[dict], motion: Optional[dict], durati
     if cfg and units:
         progress(0.4, f"Asking {cfg['name']} · {cfg['model']} to pick the best moments")
         try:
-            chosen = rerank_with_llm(cfg, cands, units, proj["title"], setup, want, duration)
+            chosen = rerank_with_llm(cfg, cands, units, proj["title"], setup, want, duration, allowed)
             log(f"AI picked {len(chosen)} clips with {cfg['name']}")
         except Exception as exc:  # noqa: BLE001 - any provider failure falls back to heuristics
             log(f"AI ranking failed ({exc}); using local scoring instead")
@@ -441,4 +479,9 @@ def pick(transcript: dict, audio: Optional[dict], motion: Optional[dict], durati
             "status": "pending", "file": None, "thumb": None, "error": None, "keep": True,
             "layout": None, "caption": None, "words": None,
         })
+    # clips from a talking-to-camera part have no overlay to cut out: show the whole picture instead of a bare wall
+    if on_screen is not None and setup.layout.kind in ("facecam_top", "facecam_bottom", "pip") and setup.layout.facecam:
+        for clip in clips:
+            if _allowed_share(on_screen, clip["start"], clip["end"]) < 0.5:
+                clip["layout"] = {**setup.layout.model_dump(), "kind": "fill", "gameplay": None}
     return clips

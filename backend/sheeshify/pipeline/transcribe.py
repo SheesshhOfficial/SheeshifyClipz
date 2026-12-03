@@ -90,58 +90,130 @@ def _load(model_name: str, device_pref: str):
     raise RuntimeError(f"Could not load Whisper model '{model_name}': {last_err}")
 
 
-def _read_wav(path: Path):
-    """16 kHz mono PCM wav -> float32 array (skips faster-whisper's own PyAV decoding)."""
+RATE = 16000
+CHUNK_S = 600        # whisper prepares a whole input in RAM before the first line: keep every input small
+
+
+def _read_samples(path: Path, first: int, last: int):
+    """Samples [first, last) of a 16 kHz mono PCM wav as float32."""
     import wave
     import numpy as np
     with wave.open(str(path), "rb") as w:
-        frames = w.readframes(w.getnframes())
+        w.setpos(first)
+        frames = w.readframes(last - first)
     return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def _chunk_bounds(path: Path, chunk_s: float = CHUNK_S) -> list[tuple[int, int]]:
+    """Split into ~chunk_s parts, cutting at the quietest 0.4 s within 15 s of each boundary
+    so a word is not sliced in half."""
+    import wave
+    import numpy as np
+    with wave.open(str(path), "rb") as w:
+        total = w.getnframes()
+    size, reach, win = int(chunk_s * RATE), int(min(15.0, chunk_s / 4) * RATE), int(0.4 * RATE)
+    bounds, pos = [], 0
+    while total - pos > size + reach:
+        lo = pos + size - reach
+        a = _read_samples(path, lo, min(total, pos + size + reach))
+        n = len(a) // win
+        quietest = int(np.argmin((a[: n * win].reshape(n, win) ** 2).mean(axis=1)))
+        cut = lo + quietest * win + win // 2
+        bounds.append((pos, cut))
+        pos = cut
+    bounds.append((pos, total))
+    return bounds
+
+
+def _load_partial(file: Path, total: int) -> dict:
+    try:
+        d = json.loads(file.read_text(encoding="utf-8"))
+        if d.get("frames") == total and d.get("chunk") == CHUNK_S:
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"frames": total, "chunk": CHUNK_S, "done": 0, "language": None, "segments": []}
 
 
 def transcribe_inprocess(audio: Path, language: str, model_name: str, device_pref: str,
                          on_progress: Optional[Callable[[float, str], None]] = None,
                          cancel: Optional[CancelToken] = None) -> dict:
-    """Runs inside the worker process. Returns {language, duration, segments:[{id,start,end,text,words:[{w,start,end,p}]}]}."""
+    """Runs inside the worker process. Returns {language, duration, segments:[{id,start,end,text,words:[{w,start,end,p}]}]}.
+
+    Long audio is transcribed part by part (bounded memory, steady progress). Finished parts are saved, so a
+    GPU->CPU fallback, a cancel or an app restart continues where it stopped."""
     with _model_lock:
         if on_progress:
             on_progress(0.0, "Loading speech model")
         model = _load(model_name, device_pref)
         lang = {"en": "en", "hinglish": "hi", "auto": None}[language]
         prompt = HINGLISH_PROMPT if language == "hinglish" else None
-        segments_iter, info = model.transcribe(
-            _read_wav(audio), language=lang, task="transcribe", beam_size=5, best_of=3,
-            word_timestamps=True, vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 200},
-            condition_on_previous_text=False, initial_prompt=prompt,
-            temperature=(0.0, 0.2, 0.4), no_speech_threshold=0.5, compression_ratio_threshold=2.4,
-        )
-        total = info.duration or 1.0
-        segs = []
-        for seg in segments_iter:
+        bounds = _chunk_bounds(audio)
+        total_frames = bounds[-1][1]
+        total = total_frames / RATE or 1.0
+        part_file = audio.with_name(f"transcribe.{language}.{Path(model_name).name}.partial.json")
+        state = _load_partial(part_file, total_frames)
+        segs = state["segments"]
+
+        def report(seconds: float, note: str = "") -> None:
+            if on_progress:
+                on_progress(min(0.99, seconds / total),
+                            note or f"Transcribing · {int(seconds // 60)}m of {int(total // 60)}m")
+
+        for k, (first, last) in enumerate(bounds):
+            if last <= state["done"]:
+                continue
             if cancel:
                 cancel.check()
-            words = []
-            for w in (seg.words or []):
-                token = w.word.strip()
-                if not token:
-                    continue
-                words.append({"w": token, "start": round(w.start, 3), "end": round(max(w.end, w.start + 0.04), 3),
-                              "p": round(float(w.probability), 3)})
-            if not words:
+            offset = first / RATE
+            report(offset, f"Transcribing · part {k + 1} of {len(bounds)} ({int(offset // 60)}m of {int(total // 60)}m)")
+            chunk = _read_samples(audio, first, last)
+            use_lang = lang or state["language"]
+            if use_lang is None and float(abs(chunk).max(initial=0.0)) < 0.01:
+                state["done"] = last          # silent part: nothing to detect a language from
                 continue
-            segs.append({"id": len(segs), "start": round(seg.start, 3), "end": round(seg.end, 3),
-                         "text": " ".join(x["w"] for x in words), "words": words})
-            if on_progress:
-                on_progress(min(0.99, seg.end / total), f"Transcribing · {int(seg.end // 60)}m of {int(total // 60)}m")
+            segments_iter, info = model.transcribe(
+                chunk, language=use_lang, task="transcribe", beam_size=5, best_of=3,
+                word_timestamps=True, vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 200},
+                condition_on_previous_text=False, initial_prompt=prompt,
+                temperature=(0.0, 0.2, 0.4), no_speech_threshold=0.5, compression_ratio_threshold=2.4,
+            )
+            found = []
+            for seg in segments_iter:
+                if cancel:
+                    cancel.check()
+                words = []
+                for w in (seg.words or []):
+                    token = w.word.strip()
+                    if not token:
+                        continue
+                    words.append({"w": token, "start": round(offset + w.start, 3),
+                                  "end": round(offset + max(w.end, w.start + 0.04), 3), "p": round(float(w.probability), 3)})
+                if not words:
+                    continue
+                found.append({"id": 0, "start": round(offset + seg.start, 3), "end": round(offset + seg.end, 3),
+                              "text": " ".join(x["w"] for x in words), "words": words})
+                report(offset + seg.end)
+            segs.extend(found)
+            if found and state["language"] is None:
+                state["language"] = info.language
+            state["done"] = last
+            tmp = part_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(part_file)
+            report(last / RATE)
 
-    out = {"language": info.language, "duration": info.duration, "requested": language, "segments": segs}
+    detected = state["language"] or lang or "en"
+    out = {"language": detected, "duration": total, "requested": language, "segments": segs}
     clean_transcript(out)
-    if language == "hinglish" or (language == "auto" and info.language == "hi"):
+    if language == "hinglish" or (language == "auto" and detected == "hi"):
         romanise(out)
+    segs = out["segments"]
     segs[:] = _dedupe_hallucinations(segs)
-    for i, s in enumerate(segs):
-        s["id"] = i
+    for i, seg in enumerate(segs):
+        seg["id"] = i
+    part_file.unlink(missing_ok=True)
     if on_progress:
         on_progress(1.0, "Transcript ready")
     return out

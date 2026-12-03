@@ -27,18 +27,28 @@ def audio_energy(wav: Path, duration: float, cancel: Optional[CancelToken] = Non
     cmd = [ffmpeg_bin(), "-v", "error", "-i", str(wav), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, creationflags=NO_WINDOW)
     assert p.stdout is not None
-    raw = p.stdout.read()
-    p.wait()
-    if cancel:
-        cancel.check()
-    pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     step = int(16000 * HOP)
-    n = max(1, len(pcm) // step)
-    frames = pcm[: n * step].reshape(n, step)
-    rms = np.sqrt((frames ** 2).mean(axis=1) + 1e-10)
+    block = step * 2 * 120            # one minute of 16-bit samples at a time: hours of audio stay cheap
+    rms_parts, peak_parts = [], []
+    try:
+        while True:
+            raw = p.stdout.read(block)
+            if cancel:
+                cancel.check()
+            n = len(raw) // (step * 2)
+            if n == 0:
+                break
+            frames = np.frombuffer(raw[: n * step * 2], dtype=np.int16).astype(np.float32).reshape(n, step) / 32768.0
+            rms_parts.append(np.sqrt((frames ** 2).mean(axis=1) + 1e-10))
+            # peak/crest: sudden shouts have high short-term peak relative to rms
+            peak_parts.append(np.abs(frames).max(axis=1))
+    finally:
+        if p.poll() is None and cancel and cancel.cancelled:
+            p.kill()
+        p.wait()
+    rms = np.concatenate(rms_parts) if rms_parts else np.full(1, 1e-5, dtype=np.float32)
+    peak = np.concatenate(peak_parts) if peak_parts else np.zeros(1, dtype=np.float32)
     db = 20 * np.log10(rms + 1e-6)
-    # peak/crest: sudden shouts have high short-term peak relative to rms
-    peak = np.abs(frames).max(axis=1)
     base = _rolling_median(db, 120)
     dev = db - base
     mad = float(np.median(np.abs(dev - np.median(dev)))) * 1.4826 + 1e-3
