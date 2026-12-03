@@ -330,3 +330,45 @@ def open_campaign_folder(cid: str, pid: Optional[str] = None) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     _reveal(folder)
     return {"path": str(folder)}
+
+
+# ------------------------------------------------------------------ hand-picked clips
+
+class ManualBody(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+
+@router.post("/projects/{pid}/manual-clips")
+def make_manual_clip(pid: str, body: ManualBody) -> dict:
+    """A clip cut by hand from the source: it is added at once, then gets its words, AI details and render in the
+    background (one after another), using the project's Setup."""
+    import time
+    import uuid
+    p = _project(pid)
+    start, end = round(body.start, 2), round(body.end, 2)
+    if end - start < 3:
+        raise HTTPException(400, "A clip needs at least 3 seconds")
+    if end - start > 300:
+        raise HTTPException(400, "A clip can be at most 5 minutes long")
+    if p.get("duration") and end > p["duration"] + 0.5:
+        raise HTTPException(400, "The end is past the end of the video")
+    valid = ("done", "awaiting_setup", "downloaded")
+    busy = get_engine().is_busy(pid)
+    restore = (p.get("manual_restore") if busy else None) or (p["status"] if p["status"] in valid else None)
+    clip_id = uuid.uuid4().hex[:10]
+
+    def mut(x: dict) -> None:
+        mine = [c.get("rank", 0) for c in x["clips"] if c.get("manual")]
+        x["clips"].append({
+            "id": clip_id, "rank": (max(mine) + 1) if mine else 1, "start": start, "end": end, "peak": start, "score": 0,
+            "llm_score": None, "heur_score": 0, "scores": {}, "title": "Writing the title…", "hook": "", "description": "",
+            "hashtags": [], "reason": "Cut by hand.", "signals": {"audio": 0, "motion": 0, "hype": 0, "speech": 0},
+            "status": "pending", "file": None, "thumb": None, "error": None, "keep": True, "layout": None, "caption": None,
+            "words": None, "manual": True, "generating": True, "created_at": time.time(),
+        })
+        if restore:
+            x["manual_restore"] = restore
+    store.update(pid, mut)
+    get_engine().submit(pid, "manual", clip_id=clip_id, restore=restore)
+    return {"id": clip_id}

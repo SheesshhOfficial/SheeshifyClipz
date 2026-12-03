@@ -381,8 +381,12 @@ def check(proj: dict, spec: dict, plan: list[dict], ask_text: bool, cancel: Canc
            '(the character, the scene or the line), no quote of speech, nothing about other titles.\n' if ask_text else "")
         + 'Return {"tiles":[{"n":1,"chars":["sonic"],"bad":""}]' + (',"match":8,"why":"","text":""' if ask_text else "") + "}")
     data = vision.ask([vision.sheet(frames, columns=2, size=(512, max(140, int(512 * h / w))))], prompt, 2000)
+    if isinstance(data, list):                       # some models answer with the bare list
+        data = {"tiles": data}
+    if not isinstance(data, dict):
+        data = {}
     got: dict[int, tuple[set, str]] = {}
-    for item in data.get("tiles", []) if isinstance(data, dict) else []:
+    for item in data.get("tiles", []) if isinstance(data.get("tiles"), list) else []:
         try:
             got[int(item["n"])] = ({str(c).lower() for c in item.get("chars") or []}, str(item.get("bad") or "").strip())
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -395,7 +399,7 @@ def check(proj: dict, spec: dict, plan: list[dict], ask_text: bool, cancel: Canc
     ok = []
     for k in range(len(plan)):
         tiles = [got.get(2 * k + 1), got.get(2 * k + 2)]
-        ok.append(all(t is not None and not t[1] for t in tiles) and any(fits(t[0]) for t in tiles if t))
+        ok.append(all(t is not None and not t[1] for t in tiles) and all(fits(t[0]) for t in tiles if t))
     out: dict = {"ok": ok}
     if ask_text:
         try:
@@ -503,7 +507,7 @@ def render_clip(proj: dict, clip: dict, folder: Path, cancel: Optional[CancelTok
 
 def _first_text(fmt: str, clip_text: str, index: int, used: set[str]) -> str:
     bank = specs.CAMPAIGNS[CID]["text_bank"][fmt]
-    for text in ([clip_text] if clip_text else []) + bank[index % len(bank):] + bank[: index % len(bank)]:
+    for text in bank[index % len(bank):] + bank[: index % len(bank)] + ([clip_text] if clip_text else []):   # the pillar lines are always about the character; the AI line is a suggestion
         if text and text.lower() not in used and not specs.text_problem(CID, text):
             used.add(text.lower())
             return text
@@ -541,6 +545,7 @@ def run(proj: dict, campaign: str, formats: list[str], count: int, length: float
     for p in pillars:
         log(f"{spec['formats'][p]['label']}: {len(queues[p])} lines to open with")
     results: list[dict] = []
+    taken_hooks: list[float] = []
     spent: dict[str, list[tuple[float, float]]] = {p: [] for p in pillars}
     tries = 0
     while len(results) < count and any(queues.values()) and tries < count * 4 + 4:
@@ -552,6 +557,8 @@ def run(proj: dict, campaign: str, formats: list[str], count: int, length: float
             tries += 1
             cancel.check()
             hook = queues[p].pop(0)
+            if any(abs(hook["cue"]["s"] - u) < 45 for u in taken_hooks):          # two edits must not open on the same line
+                continue
             pspec = spec["formats"][p]
             progress(min(0.74, 0.56 + 0.03 * tries), f"Building a {pspec['label']} edit · {len(results)} ready")
             plan = build_plan(pspec, hook, tiles, cues, length, duration, spent[p])
@@ -582,6 +589,7 @@ def run(proj: dict, campaign: str, formats: list[str], count: int, length: float
                 continue
             for s in plan:
                 spent[p].append((s["start"] - 0.5, s["start"] + s["dur"] + 0.5))
+            taken_hooks.append(hook["cue"]["s"])
             results.append({"pillar": p, "plan": plan, "hook": hook, "verdict": verdict, "span": span})
     if not results:
         previous = (proj.get("campaigns") or {}).get(CID, {})

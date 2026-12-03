@@ -9,13 +9,14 @@ import json
 from pathlib import Path
 
 from . import media
+from .pipeline.highlights import name_streamer, strip_tags
 
 TITLE_LIMIT = 100        # YouTube's maximum title length
 
 
 def final_title(title: str, custom: dict | None) -> str:
     """Title + ending. If that is too long for YouTube, the clip's own title is shortened, never the ending."""
-    title = (title or "").strip()
+    title = strip_tags(title)                     # titles carry no hashtags
     ending = " ".join(((custom or {}).get("title_suffix") or "").split())
     if not ending:
         return title
@@ -27,8 +28,8 @@ def final_title(title: str, custom: dict | None) -> str:
     return f"{title} {ending}".strip()
 
 
-def final_description(description: str, custom: dict | None) -> str:
-    description = (description or "").rstrip()
+def final_description(description: str, custom: dict | None, uploader: str | None = None) -> str:
+    description = name_streamer((description or "").rstrip(), uploader)
     ending = ((custom or {}).get("description_suffix") or "").strip()
     return f"{description}\n\n{ending}".strip() if ending else description
 
@@ -41,7 +42,7 @@ def decorate(proj: dict) -> dict:
         clips += batch.get("clips", [])
     for c in clips:
         c["published_title"] = final_title(c.get("title", ""), custom)
-        c["published_description"] = final_description(c.get("description", ""), custom)
+        c["published_description"] = final_description(c.get("description", ""), custom, proj.get("uploader"))
     return proj
 
 
@@ -55,7 +56,7 @@ def write_kit(root: Path, proj: dict) -> None:
     for c in ready:
         name = Path(c["file"]).name
         title = final_title(c["title"], custom)
-        description = final_description(c["description"], custom)
+        description = final_description(c["description"], custom, proj.get("uploader"))
         lines += [f"## {c['rank']}. {title}", "",
                   f"- File: `clips/{name}`",
                   f"- Source time: {media.fmt_ts(c['start'])} - {media.fmt_ts(c['end'])} ({c['end'] - c['start']:.0f}s)",

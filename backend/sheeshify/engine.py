@@ -13,6 +13,7 @@ from . import config, history, links, media, publish, store
 from .campaigns import run as campaign_run
 from .campaigns import suggest
 from .media import CancelToken, Cancelled
+from . import llm
 from .pipeline import download, facecam, gameplay, highlights, overlays, render, signals, transcribe
 from .schemas import Setup
 
@@ -279,6 +280,89 @@ class Engine:
             state(status="error", error=str(exc)[:500], message="Failed")
         self._finish(pid, **self._resting(pid, kw))
 
+    def _manual(self, pid: str, kw: dict, tok: CancelToken) -> None:
+        """One clip the user cut by hand: words for exactly that range, AI-written details, rendered with the project's Setup.
+        Other hand-cut clips wait their turn in the queue, so you can keep selecting while this one renders."""
+        clip_id = kw["clip_id"]
+
+        def patch(**fields: Any) -> None:
+            def mut(p: dict) -> None:
+                for x in p["clips"]:
+                    if x["id"] == clip_id:
+                        x.update(fields)
+            store.update(pid, mut)
+
+        def rest() -> None:
+            fresh = store.load(pid) or {}
+            more = any(j[0] == pid for jobs in self.pending.values() for j in jobs)
+            restore = fresh.get("manual_restore") or kw.get("restore")
+            if not more:
+                store.update(pid, lambda p: p.pop("manual_restore", None))
+            self._finish(pid, **self._resting(pid, {**kw, "restore": restore}))
+
+        try:
+            proj = store.load(pid)
+            if not proj or not any(c["id"] == clip_id for c in proj["clips"]):
+                rest()
+                return
+            settings = config.load_settings()
+            setup = Setup.model_validate(proj["setup"])
+            cache = store.cache_dir(proj["cache_key"])
+            self._set(pid, "transcribe", 0.0, "Manual clip: getting the video ready", force=True)
+            src = self._ensure_source(pid, proj, settings, cache, tok)
+            proj = store.load(pid)
+            clip = next(c for c in proj["clips"] if c["id"] == clip_id)
+            words = self._manual_words(pid, proj, setup, src, cache, clip, tok)
+            patch(words=words)
+            lines = []
+            for w in words:                                   # the spoken words, grouped into short lines with their times
+                if lines and w["start"] - lines[-1][2] < 1.2 and len(lines[-1][1]) < 220:
+                    lines[-1][1] += " " + w["w"]
+                    lines[-1][2] = w["end"]
+                else:
+                    lines.append([w["start"], w["w"], w["end"]])
+            self._set(pid, "rank", 0.5, "Manual clip: writing the title and description", force=True)
+            cfg = llm.resolve(setup.ai.provider, setup.ai.model or None)
+            meta = highlights.manual_meta(cfg, [(a, b) for a, b, _ in lines], proj, setup, clip["start"], clip["end"])
+            patch(**meta, generating=False)
+            tok.check()
+            proj = store.load(pid)
+            self._render_pending(pid, proj, tok, [clip_id], force=True)
+            self._package(pid, store.load(pid))
+        except Cancelled:
+            patch(status="pending", generating=False)
+        except Exception as exc:  # noqa: BLE001 - a failed hand-cut clip is reported on the clip
+            (config.DATA / "last_error.log").write_text(traceback.format_exc(), encoding="utf-8")
+            self._log(pid, f"Manual clip failed: {str(exc)[:300]}")
+            patch(status="error", error=str(exc)[:400], generating=False)
+        rest()
+
+    def _manual_words(self, pid: str, proj: dict, setup: Setup, src: Path, cache: Path, clip: dict, tok: CancelToken) -> list[dict]:
+        """Words spoken inside the clip's range, in source time. Uses the video's transcript when there is one,
+        otherwise transcribes only the selected part."""
+        start, end = clip["start"], clip["end"]
+        full = transcribe.load(store.project_dir(pid) / "transcript.json")
+        if full:
+            return [{"w": w["w"], "start": w["start"], "end": w["end"]} for w in render.clip_words(full, start, end)]
+        settings = config.load_settings()
+        lead = max(0.0, start - 0.5)
+        wav = cache / f"manual_{clip['id']}.wav"
+        self._set(pid, "transcribe", 0.2, "Manual clip: transcribing the selected part", force=True)
+        try:
+            media.run([media.ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{lead:.3f}", "-t", f"{end - lead + 0.5:.3f}", "-i", str(src),
+                       "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], tok)
+            tr = transcribe.transcribe(wav, setup.language, settings["whisper_model"], settings["whisper_device"],
+                                       self._stage_cb(pid, "transcribe"), tok, lambda m: self._log(pid, m))
+        finally:
+            wav.unlink(missing_ok=True)
+        words = []
+        for seg in tr.get("segments", []):
+            for w in seg.get("words", []):
+                a, b = w["start"] + lead, w["end"] + lead
+                if b > start and a < end:
+                    words.append({"w": w["w"], "start": round(a, 3), "end": round(b, 3)})
+        return words
+
     def _fetch(self, pid: str, tok: CancelToken) -> None:
         """Download lane: source video, then preview frames and facecam so Setup can be used right away."""
         proj = store.load(pid)
@@ -320,6 +404,9 @@ class Engine:
             return
         if action == "fetch":
             self._finish(pid, **self._resting(pid, kw))
+            return
+        if action == "manual":
+            self._manual(pid, kw, tok)
             return
         proj = store.load(pid)
         assert proj
@@ -487,7 +574,8 @@ class Engine:
                                 lambda m: self._log(pid, m), self._stage_cb(pid, "rank"), scenes)
         tok.check()
         fresh = store.load(pid)
-        old = fresh.get("clips", [])
+        hand = [c for c in fresh.get("clips", []) if c.get("manual")]      # clips you cut yourself stay
+        old = [c for c in fresh.get("clips", []) if not c.get("manual")]
         if not clips:
             self._log(pid, "No strong moments found. Try more clips, shorter min length, or a different AI provider")
             if old:
@@ -497,7 +585,7 @@ class Engine:
         batch = history.archive(self._export_root(fresh), old, lambda m: self._log(pid, m)) if old else None
 
         def mut(p: dict) -> None:
-            p["clips"] = clips
+            p["clips"] = clips + hand
             if batch:
                 p.setdefault("history", []).insert(0, batch)
         store.update(pid, mut)
@@ -549,7 +637,7 @@ class Engine:
 
     def _clip_paths(self, root: Path, clip: dict) -> tuple[Path, Path]:
         slug = media.safe_name(clip["title"], 48).replace(" ", "_") or "clip"
-        stem = f"{clip['rank']:02d}_{slug}"
+        stem = f"{'M' if clip.get('manual') else ''}{clip['rank']:02d}_{slug}"
         return root / "clips" / f"{stem}.mp4", root / "clips" / f"{stem}.jpg"
 
     def _keep_old_version(self, pid: str, root: Path, clip: dict, batch_id: Optional[str]) -> Optional[str]:

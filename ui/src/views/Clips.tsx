@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { FolderOpen, Loader2, Minus, Plus, RefreshCw, Scissors, Trash2, Play, Pause, Film, AlertTriangle } from "lucide-react";
 import { api, Clip, fmt, LayoutCfg, Meta, Project, src } from "../api";
 import { Field, Slider, Toggle, useToast } from "../components/ui";
+import { TimeBox } from "../components/TimeBox";
 
 export default function Clips({ project, meta, onProject }: { project: Project; meta: Meta | null; onProject: () => void }) {
   const toast = useToast();
-  const clips = [...project.clips].sort((a, b) => a.rank - b.rank);
+  const clips = [...project.clips].sort((a, b) => Number(!!a.manual) - Number(!!b.manual) || a.rank - b.rank);
   const [sel, setSel] = useState<string | null>(clips[0]?.id ?? null);
   const clip = clips.find((c) => c.id === sel) ?? clips[0];
 
@@ -38,7 +39,7 @@ export default function Clips({ project, meta, onProject }: { project: Project; 
         {clips.map((c) => (
           <div key={c.id} className={"clipcard" + (clip?.id === c.id ? " sel" : "")} onClick={() => setSel(c.id)}>
             <div className="th" style={{ backgroundImage: c.thumb ? `url(${src.thumb(project.id, c.id, ver(c))})` : undefined, backgroundSize: "cover" }}>
-              <span className="rank">#{c.rank}</span>
+              <span className="rank">{c.manual ? `M${c.rank}` : `#${c.rank}`}</span>
               <span className="score">{c.score}</span>
               {c.status === "rendering" && <Loader2 className="spin" />}
               {c.status === "pending" && !c.thumb && <span className="small">Queued</span>}
@@ -110,10 +111,11 @@ function ClipEditor({ project, clip, meta, onProject }: { project: Project; clip
     return () => v.removeEventListener("timeupdate", on);
   }, [end]);
 
-  const nudge = (which: "s" | "e", d: number) => {
-    if (which === "s") setStart(Math.max(0, Math.min(end - 3, +(start + d).toFixed(2))));
-    else setEnd(Math.min(project.duration, Math.max(start + 3, +(end + d).toFixed(2))));
+  const setTime = (which: "s" | "e", t: number) => {
+    if (which === "s") setStart(Math.max(0, Math.min(end - 3, +t.toFixed(2))));
+    else setEnd(Math.min(project.duration, Math.max(start + 3, +t.toFixed(2))));
   };
+  const nudge = (which: "s" | "e", d: number) => setTime(which, (which === "s" ? start : end) + d);
 
   const base = project.setup.layout;
   const L = (p: Partial<LayoutCfg>) => setCustom({ ...(custom ?? base), ...p });
@@ -170,8 +172,9 @@ function ClipEditor({ project, clip, meta, onProject }: { project: Project; clip
           <h3>Trim</h3>
           <div className="grid2">
             <div className="field">
-              <label>Start · {fmt.time(start)}</label>
+              <label>Start</label>
               <div className="row">
+                <TimeBox value={start} onCommit={(t) => setTime("s", t)} />
                 <button className="btn sm icon" onClick={() => nudge("s", -1)}><Minus size={13} /></button>
                 <button className="btn sm" onClick={() => nudge("s", -0.25)}>−0.25</button>
                 <button className="btn sm" onClick={() => nudge("s", 0.25)}>+0.25</button>
@@ -179,8 +182,9 @@ function ClipEditor({ project, clip, meta, onProject }: { project: Project; clip
               </div>
             </div>
             <div className="field">
-              <label>End · {fmt.time(end)}</label>
+              <label>End</label>
               <div className="row">
+                <TimeBox value={end} onCommit={(t) => setTime("e", t)} />
                 <button className="btn sm icon" onClick={() => nudge("e", -1)}><Minus size={13} /></button>
                 <button className="btn sm" onClick={() => nudge("e", -0.25)}>−0.25</button>
                 <button className="btn sm" onClick={() => nudge("e", 0.25)}>+0.25</button>

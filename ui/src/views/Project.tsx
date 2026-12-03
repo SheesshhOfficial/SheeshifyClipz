@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ExternalLink, FolderOpen, Loader2, RotateCcw, Square, Check, Film, SlidersHorizontal, Activity, History as HistoryIcon, HardDrive } from "lucide-react";
+import { ArrowLeft, ExternalLink, FolderOpen, Loader2, RotateCcw, Square, Check, Film, Scissors, SlidersHorizontal, Activity, History as HistoryIcon, HardDrive } from "lucide-react";
 import { api, Meta, Project } from "../api";
 import { statusChip, queueText, useToast, ACTIVE } from "../components/ui";
 import Clips from "./Clips";
 import History from "./History";
 import Storage from "./Storage";
 import Setup from "./Setup";
+import ManualClipping from "./ManualClipping";
 
 const STEPS: { id: string; label: string }[] = [
   { id: "download", label: "Download" }, { id: "prepare", label: "Prepare" }, { id: "transcribe", label: "Transcribe" },
@@ -15,7 +16,7 @@ const STEPS: { id: string; label: string }[] = [
 export default function ProjectView({ id, meta, back, refreshList }: { id: string; meta: Meta | null; back: () => void; refreshList: () => void }) {
   const toast = useToast();
   const [p, setP] = useState<Project | null>(null);
-  const [tab, setTab] = useState<"overview" | "setup" | "clips" | "history" | "storage" | null>(null);
+  const [tab, setTab] = useState<"overview" | "setup" | "manual" | "clips" | "history" | "storage" | null>(null);
   const [gone, setGone] = useState(false);
 
   const load = useCallback(async () => {
@@ -85,6 +86,7 @@ export default function ProjectView({ id, meta, back, refreshList }: { id: strin
       <div className="tabs">
         <button className={"tab" + (t === "overview" ? " on" : "")} onClick={() => setTab("overview")}><Activity size={15} /> Activity</button>
         <button className={"tab" + (t === "setup" ? " on" : "")} onClick={() => setTab("setup")}><SlidersHorizontal size={15} /> Setup</button>
+        <button className={"tab" + (t === "manual" ? " on" : "")} onClick={() => setTab("manual")}><Scissors size={15} /> Manual clipping</button>
         <button className={"tab" + (t === "clips" ? " on" : "")} onClick={() => setTab("clips")}><Film size={15} /> Clips {p.clips.length ? `(${done}/${p.clips.length})` : ""}</button>
         <button className={"tab" + (t === "history" ? " on" : "")} onClick={() => setTab("history")}>
           <HistoryIcon size={15} /> History {p.history?.length ? `(${p.history.reduce((n, b) => n + b.clips.length, 0)})` : ""}
@@ -120,6 +122,7 @@ export default function ProjectView({ id, meta, back, refreshList }: { id: strin
         </div>
       )}
       {t === "setup" && <Setup project={p} meta={meta} onProject={() => { load(); refreshList(); }} />}
+      {t === "manual" && <ManualClipping project={p} onProject={() => { load(); refreshList(); }} openClips={() => setTab("clips")} />}
       {t === "clips" && <Clips project={p} meta={meta} onProject={() => { load(); refreshList(); }} />}
       {t === "history" && <History project={p} />}
       {t === "storage" && <Storage project={p} onProject={() => { load(); refreshList(); }} />}

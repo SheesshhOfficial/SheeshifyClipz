@@ -83,6 +83,7 @@ export interface Clip {
   reason: string;
   signals: { audio: number; motion: number; hype: number; speech: number };
   status: "pending" | "rendering" | "done" | "error";
+  manual?: boolean; generating?: boolean;
   file: string | null;
   thumb: string | null;
   error: string | null;
@@ -270,6 +271,8 @@ export const api = {
   retry: (id: string) => req(`/api/projects/${id}/retry`, { method: "POST" }),
   putSetup: (id: string, patch: unknown) => req<Setup>(`/api/projects/${id}/setup`, { method: "PUT", body: body(patch) }),
   confirm: (id: string, restyle = false) => req(`/api/projects/${id}/confirm?restyle=${restyle}`, { method: "POST" }),
+  manualClip: (id: string, start: number, end: number) =>
+    req<{ id: string }>(`/api/projects/${id}/manual-clips`, { method: "POST", body: body({ start, end }) }),
   rerank: (id: string) => req(`/api/projects/${id}/rerank`, { method: "POST" }),
   render: (id: string, clip_ids?: string[], force = false) =>
     req(`/api/projects/${id}/render`, { method: "POST", body: body({ clip_ids, force }) }),

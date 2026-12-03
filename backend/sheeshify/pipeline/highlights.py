@@ -252,6 +252,21 @@ def _tidy(text: str) -> str:
 _GTA_RE = re.compile(r"\bgta\w*|grand theft auto", re.I)
 
 
+_TAG_RE = re.compile(r"\s*#\w+")
+_STREAMER_RE = re.compile(r"\b(?:the\s+)?streamer\b", re.I)
+
+
+def strip_tags(title: str) -> str:
+    """Titles carry no hashtags (they live in the hashtag list)."""
+    return " ".join(_TAG_RE.sub("", title or "").split()).strip(" ,.-")
+
+
+def name_streamer(text: str, name: str | None) -> str:
+    """The description says the streamer's name, never the word 'streamer'."""
+    name = (name or "").strip()
+    return _STREAMER_RE.sub(name, text or "") if name else (text or "")
+
+
 def _fallback_meta(cand: dict, units: list[dict], ctx: str, uploader: str | None, viral: bool = True,
                    video_title: str = "") -> dict:
     inside = _units_between(units, cand["start"], cand["end"])
@@ -265,8 +280,7 @@ def _fallback_meta(cand: dict, units: list[dict], ctx: str, uploader: str | None
     tags = ["#gaming", "#shorts", "#viral"]
     if _GTA_RE.search(f"{ctx} {video_title}"):
         tags = ["#gta6", "#gta", "#gaming", "#shorts", "#viral", "#gtavi"]
-    shown = f"{title} {' '.join(tags[:2])}" if viral and title else title
-    return {"title": shown or ctx, "hook": hook, "description": f"{title} {' '.join(tags[:3])}",
+    return {"title": title or ctx, "hook": hook, "description": f"{title} {' '.join(tags[:3])}",
             "hashtags": tags, "reason": "Loud, fast-paced moment with strong audio and speech energy."}
 
 
@@ -282,10 +296,12 @@ chaos, plot twists, fails, clutch plays. Reject: dead air, loading/menu talk, ch
 setup, inside jokes with no context. Rank honestly with the score; only skip a candidate that is truly unusable.
 {title_rules}
 Hook is 3-8 words in plain language (shown as on-screen text, never emojis). Hashtags are 6-8 relevant tags.
+The title never contains hashtags. In the description, name the streamer by their name (given as STREAMER below) and never
+write the word "streamer".
 Return ONLY JSON, no commentary."""
 
 TITLE_VIRAL = ("Write titles like the top GTA / gaming Shorts: 40-80 characters, the single shocking word in ALL CAPS, "
-               "one or two fitting emojis, then 2-3 hashtags at the end (for example: 'He REALLY did that in GTA 6 😂 #gta6 #gtavi'). "
+               "one or two fitting emojis, and NO hashtags in the title (for example: 'He REALLY did that in GTA 6 😂'). "
                "Never lie about what happens.")
 TITLE_CLEAN = "Titles are punchy, under 70 characters, no emojis, no hashtags, no clickbait lies."
 
@@ -296,7 +312,7 @@ GAMEPLAY_FOCUS = ("FOCUS: GAMEPLAY. Every candidate has the game on screen. Pref
 
 
 def _prompt(cands: list[dict], units: list[dict], proj_title: str, setup: Setup, want: int,
-            pad: float = 14.0, unit_chars: int = 260) -> str:
+            pad: float = 14.0, unit_chars: int = 260, uploader: str = "") -> str:
     blocks = []
     for c in cands:
         ctx = _units_between(units, c["start"] - pad, c["end"] + pad)
@@ -315,7 +331,7 @@ def _prompt(cands: list[dict], units: list[dict], proj_title: str, setup: Setup,
                  "description in natural Hinglish too." if setup.language == "hinglish"
                  else "Write the title, hook and description in English.")
     return (
-        f"VIDEO: {proj_title}\nCONTENT: {setup.ai.context}\n{lang_note}\n"
+        f"VIDEO: {proj_title}\nSTREAMER: {uploader or 'unknown'}\nCONTENT: {setup.ai.context}\n{lang_note}\n"
         f"{GAMEPLAY_FOCUS if setup.footage == 'gameplay' else ''}"
         f"{('EXTRA INSTRUCTIONS: ' + setup.ai.instructions) if setup.ai.instructions else ''}\n"
         f"Return {want} clips from the candidates below, best first (fewer only if the rest are truly unusable).\n\n"
@@ -333,7 +349,7 @@ _DEFAULT_BUDGET = 24000
 
 
 def _fit_prompt(cands: list[dict], units: list[dict], proj_title: str, setup: Setup, want: int,
-                budget: int) -> tuple[list[dict], str]:
+                budget: int, uploader: str = "") -> tuple[list[dict], str]:
     """Largest candidate pool (and context) whose prompt fits the budget (about 3 characters per token)."""
     pool = cands[: min(len(cands), max(want * 3, 12), 24)]
     text, n = "", len(pool)
@@ -341,7 +357,7 @@ def _fit_prompt(cands: list[dict], units: list[dict], proj_title: str, setup: Se
         n = len(pool)
         floor = want if pad > 3.0 else 1
         while True:
-            text = _prompt(pool[:n], units, proj_title, setup, min(want, n), pad, unit_chars)
+            text = _prompt(pool[:n], units, proj_title, setup, min(want, n), pad, unit_chars, uploader)
             if len(text) // 3 <= budget:
                 return pool[:n], text
             if n <= floor:
@@ -350,12 +366,13 @@ def _fit_prompt(cands: list[dict], units: list[dict], proj_title: str, setup: Se
     return pool[:n], text
 
 
-def _ask(cfg: dict, system: str, cands: list[dict], units: list[dict], proj_title: str, setup: Setup, want: int):
+def _ask(cfg: dict, system: str, cands: list[dict], units: list[dict], proj_title: str, setup: Setup, want: int,
+         uploader: str = ""):
     """Call the model; shrink the request if it is too large, wait once if rate limited."""
     budget = _INPUT_BUDGET.get(cfg["name"], _DEFAULT_BUDGET)
     max_out = 4000 if cfg["name"] == "groq" else 8000
     for attempt in range(3):
-        pool, prompt = _fit_prompt(cands, units, proj_title, setup, want, budget)
+        pool, prompt = _fit_prompt(cands, units, proj_title, setup, want, budget, uploader)
         try:
             return pool, llm.complete_json(cfg, system, prompt, max_tokens=max_out)
         except llm.LLMError as exc:
@@ -371,10 +388,10 @@ def _ask(cfg: dict, system: str, cands: list[dict], units: list[dict], proj_titl
 
 
 def rerank_with_llm(cfg: dict, cands: list[dict], units: list[dict], proj_title: str, setup: Setup,
-                    want: int, duration: float, allowed: Optional[np.ndarray] = None) -> list[dict]:
+                    want: int, duration: float, allowed: Optional[np.ndarray] = None, uploader: str = "") -> list[dict]:
     system = SYSTEM_PROMPT.format(min_len=setup.min_len, max_len=setup.max_len,
                                   title_rules=TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN)
-    pool, data = _ask(cfg, system, cands, units, proj_title, setup, want)
+    pool, data = _ask(cfg, system, cands, units, proj_title, setup, want, uploader)
     items = data.get("clips") if isinstance(data, dict) else data
     if not isinstance(items, list):
         raise llm.LLMError("Unexpected JSON shape from model")
@@ -402,12 +419,53 @@ def rerank_with_llm(cfg: dict, cands: list[dict], units: list[dict], proj_title:
         sub = it.get("scores") if isinstance(it.get("scores"), dict) else {}
         out.append({**base, "start": start, "end": end, "llm": llm_score, "scores": sub,
                     "final": round(0.35 * base["heur"] + 0.65 * max(0.0, min(100.0, llm_score)), 1),
-                    "title": str(it.get("title") or "").strip()[:100],
+                    "title": strip_tags(str(it.get("title") or "").strip())[:100],
                     "hook": str(it.get("hook") or "").strip()[:60],
-                    "description": str(it.get("description") or "").strip()[:600],
+                    "description": name_streamer(str(it.get("description") or "").strip(), uploader)[:600],
                     "hashtags": [str(h) if str(h).startswith("#") else "#" + str(h) for h in (it.get("hashtags") or [])][:10],
                     "reason": str(it.get("reason") or "").strip()[:300]})
     return out
+
+
+# ------------------------------------------------------------------ one hand-picked clip
+
+def manual_meta(cfg: Optional[dict], lines: list[tuple[float, str]], proj: dict, setup: Setup, start: float, end: float) -> dict:
+    """Title / hook / description / hashtags for a clip the user cut by hand, from the words spoken inside it."""
+    uploader = proj.get("uploader") or ""
+    spoken = " ".join(t for _, t in lines).strip()
+    ctx = setup.ai.context
+    fallback = _fallback_meta({"start": start, "end": end, "peak": start}, [{"id": i, "start": s, "end": s + 3, "text": t}
+                                                                           for i, (s, t) in enumerate(lines)], ctx, uploader,
+                              setup.ai.title_style == "viral", proj.get("title", ""))
+    fallback["reason"] = "Cut by hand."
+    if not cfg or not spoken:
+        return fallback
+    system = ("You are a senior short-form video editor writing the details for one finished gaming clip. "
+              + (TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN)
+              + " Hook is 3-8 words in plain language (shown as on-screen text, never emojis). Hashtags are 6-8 relevant tags. "
+              "The title never contains hashtags. In the description, name the streamer by their name (given as STREAMER) and "
+              "never write the word \"streamer\". Return ONLY JSON.")
+    lang_note = ("The words are Hinglish (Roman-script Hindi mixed with English). Write the title, hook and description in "
+                 "natural Hinglish too." if setup.language == "hinglish" else "Write the title, hook and description in English.")
+    prompt = (f"VIDEO: {proj.get('title', '')}\nSTREAMER: {uploader or 'unknown'}\nCONTENT: {ctx}\n{lang_note}\n"
+              f"{('EXTRA INSTRUCTIONS: ' + setup.ai.instructions) if setup.ai.instructions else ''}\n"
+              f"CLIP: {end - start:.0f} seconds. What is said in it, with the time into the clip:\n"
+              + "\n".join(f"[{max(0.0, t - start):.0f}s] {text[:260]}" for t, text in lines[:80])
+              + '\n\nReturn {"title":"","hook":"","description":"","hashtags":["#tag"],"reason":"one sentence on why it works"}')
+    try:
+        data = llm.complete_json(cfg, system, prompt, max_tokens=1200)
+    except Exception:  # noqa: BLE001 - the clip is still made, with plain details
+        return fallback
+    if isinstance(data, list):
+        data = data[0] if data and isinstance(data[0], dict) else {}
+    if not isinstance(data, dict):
+        return fallback
+    tags = [str(h) if str(h).startswith("#") else "#" + str(h) for h in (data.get("hashtags") or []) if str(h).strip()][:10]
+    return {"title": strip_tags(str(data.get("title") or "").strip())[:100] or fallback["title"],
+            "hook": str(data.get("hook") or "").strip()[:60] or fallback["hook"],
+            "description": name_streamer(str(data.get("description") or "").strip(), uploader)[:600] or fallback["description"],
+            "hashtags": tags or fallback["hashtags"],
+            "reason": str(data.get("reason") or "Cut by hand.").strip()[:300]}
 
 
 # ------------------------------------------------------------------ public entry
@@ -434,7 +492,7 @@ def pick(transcript: dict, audio: Optional[dict], motion: Optional[dict], durati
     if cfg and units:
         progress(0.4, f"Asking {cfg['name']} · {cfg['model']} to pick the best moments")
         try:
-            chosen = rerank_with_llm(cfg, cands, units, proj["title"], setup, want, duration, allowed)
+            chosen = rerank_with_llm(cfg, cands, units, proj["title"], setup, want, duration, allowed, proj.get("uploader") or "")
             log(f"AI picked {len(chosen)} clips with {cfg['name']}")
         except Exception as exc:  # noqa: BLE001 - any provider failure falls back to heuristics
             log(f"AI ranking failed ({exc}); using local scoring instead")
