@@ -323,7 +323,12 @@ class Engine:
                     lines.append([w["start"], w["w"], w["end"]])
             self._set(pid, "rank", 0.5, "Manual clip: writing the title and description", force=True)
             cfg = llm.resolve(setup.ai.provider, setup.ai.model or None)
-            meta = highlights.manual_meta(cfg, [(a, b) for a, b, _ in lines], proj, setup, clip["start"], clip["end"])
+            meta = None
+            if not lines:                                     # nobody speaks: look at the picture instead
+                span = clip["end"] - clip["start"]
+                shots = campaign_run._grab(src, [clip["start"] + span * (i + 0.5) / 4 for i in range(4)], 512, tok)
+                meta = highlights.manual_meta_from_frames([f for f in shots if f is not None], proj, setup, clip["start"], clip["end"])
+            meta = meta or highlights.manual_meta(cfg, [(a, b) for a, b, _ in lines], proj, setup, clip["start"], clip["end"])
             patch(**meta, generating=False)
             tok.check()
             proj = store.load(pid)

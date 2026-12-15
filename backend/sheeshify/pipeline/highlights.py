@@ -468,6 +468,31 @@ def manual_meta(cfg: Optional[dict], lines: list[tuple[float, str]], proj: dict,
             "reason": str(data.get("reason") or "Cut by hand.").strip()[:300]}
 
 
+def manual_meta_from_frames(frames: list, proj: dict, setup: Setup, start: float, end: float) -> Optional[dict]:
+    """Details for a clip where nobody speaks: a vision model looks at a few frames instead. None if it can't."""
+    from ..campaigns import vision
+    if not frames or not vision.configs():
+        return None
+    uploader = proj.get("uploader") or ""
+    prompt = (f"These {len(frames)} numbered frames are in time order from one {end - start:.0f}-second clip of a gaming stream "
+              f"(VIDEO: {proj.get('title', '')}; STREAMER: {uploader or 'unknown'}; CONTENT: {setup.ai.context}). Nobody speaks in it. "
+              "Ignore chat text and the webcam box. Describe what happens and write the details for a short-form post.\n"
+              + (TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN)
+              + ' The title never contains hashtags. In the description name the streamer by name, never the word "streamer". '
+              "Hook is 3-8 words, no emojis. Only say what is visible; invent nothing.\n"
+              'Return {"title":"","hook":"","description":"","hashtags":["#tag"],"reason":"one sentence"}')
+    try:
+        data = vision.ask([vision.sheet(frames, columns=2, size=(448, 252))], prompt, 900)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict) or not str(data.get("title") or "").strip():
+        return None
+    tags = [str(h) if str(h).startswith("#") else "#" + str(h) for h in (data.get("hashtags") or []) if str(h).strip()][:10]
+    return {"title": strip_tags(str(data["title"]).strip())[:100], "hook": str(data.get("hook") or "").strip()[:60],
+            "description": name_streamer(str(data.get("description") or "").strip(), uploader)[:600],
+            "hashtags": tags or ["#gaming", "#shorts"], "reason": str(data.get("reason") or "Cut by hand.").strip()[:300]}
+
+
 # ------------------------------------------------------------------ public entry
 
 def auto_count(duration: float) -> int:

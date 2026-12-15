@@ -330,3 +330,43 @@ def test_local_movie_is_never_offered_for_deletion(home):
     assert item["delete_note"] is None
     with pytest.raises(PermissionError):
         storage.delete(p, "source")
+
+
+# ---------------------------------------------------------------- titles, streamer name, hand-cut clips
+
+def test_titles_lose_hashtags_and_descriptions_use_the_streamers_name(home):
+    from sheeshify import publish
+    from sheeshify.pipeline import highlights
+    assert highlights.strip_tags("He REALLY did that #gta6 #gtavi") == "He REALLY did that"
+    assert highlights.name_streamer("The streamer loses it and the streamer's chat laughs", "TheBurntPeanut") == \
+        "TheBurntPeanut loses it and TheBurntPeanut's chat laughs"
+    assert highlights.name_streamer("The streamer wins", None) == "The streamer wins"          # no name known: unchanged
+    assert publish.final_title("Crazy chase #gta6", {"title_suffix": "#shorts"}) == "Crazy chase #shorts"   # your own ending stays
+    assert publish.final_description("The streamer wins", None, "Speed") == "Speed wins"
+
+
+def test_manual_details_fall_back_without_an_ai(home):
+    from sheeshify.pipeline import highlights
+    from sheeshify.schemas import Setup
+    meta = highlights.manual_meta(None, [(10.0, "bro that was insane no way")], {"title": "Stream", "uploader": "Speed"},
+                                  Setup(), 10.0, 40.0)
+    assert meta["title"] and "#" not in meta["title"] and meta["hashtags"]
+
+
+def test_manual_clip_is_added_and_queued(home, monkeypatch):
+    from fastapi.testclient import TestClient
+    from sheeshify import api_extra, server
+    project(duration=600, source={"path": "x.mp4", "duration": 600}, clips=[])
+    queued = []
+    monkeypatch.setattr(api_extra, "get_engine", lambda: type("E", (), {"is_busy": lambda s, p: False,
+                                                                       "submit": lambda s, pid, action, **kw: queued.append((action, kw))})())
+    client = TestClient(server.app, base_url="http://127.0.0.1:7420")
+    assert client.post("/api/projects/p1/manual-clips", json={"start": 10, "end": 11}).status_code == 400    # under 3 s
+    assert client.post("/api/projects/p1/manual-clips", json={"start": 590, "end": 650}).status_code == 400  # past the end
+    r = client.post("/api/projects/p1/manual-clips", json={"start": 100, "end": 130})
+    assert r.status_code == 200
+    clip = store.load("p1")["clips"][0]
+    assert clip["manual"] and clip["generating"] and (clip["start"], clip["end"]) == (100, 130) and clip["rank"] == 1
+    assert queued and queued[0][0] == "manual" and queued[0][1]["clip_id"] == clip["id"]
+    client.post("/api/projects/p1/manual-clips", json={"start": 200, "end": 230})
+    assert [c["rank"] for c in store.load("p1")["clips"]] == [1, 2]
