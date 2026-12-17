@@ -31,7 +31,7 @@ def configs() -> list[dict]:
 
 
 def ask(images: list[np.ndarray], prompt: str, max_tokens: int = 3000, only: Optional[dict] = None,
-        temperature: Optional[float] = None) -> dict:
+        temperature: Optional[float] = None, system: str = SYSTEM) -> dict:
     """Send frames + question; returns the parsed JSON. Tries each configured provider (or just `only`);
     waits out rate limits."""
     jpgs = [cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes() for im in images]
@@ -44,7 +44,7 @@ def ask(images: list[np.ndarray], prompt: str, max_tokens: int = 3000, only: Opt
     for cfg in providers:
         for attempt in range(3):
             try:
-                return llm.extract_json(llm.complete(cfg, SYSTEM, prompt, max_tokens=max_tokens, timeout=90, images=jpgs))
+                return llm.extract_json(llm.complete(cfg, system, prompt, max_tokens=max_tokens, timeout=90, images=jpgs))
             except Exception as exc:  # noqa: BLE001
                 last = exc
                 if str(exc).startswith("429") and attempt < 2:

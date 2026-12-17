@@ -97,6 +97,7 @@ export interface Clip {
 }
 
 export interface HistoryBatch { id: string; created_at: number; folder: string; reason?: string; clips: Clip[] }
+export type ClipDetails = Pick<Clip, "title" | "hook" | "description" | "hashtags">;
 
 export interface QueueInfo { lane: "download" | "live" | "process"; position: number; next: string }
 export interface Project {
@@ -227,6 +228,59 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 const body = (o: unknown) => JSON.stringify(o);
 
+export interface YouTubeChannel { id: string; title: string; handle?: string | null }
+export interface YouTubeConnection { channel: YouTubeChannel | null; error: string | null; can_disconnect: boolean }
+export type YouTubeVisibility = "private" | "unlisted" | "public";
+export interface YouTubeUploadRequest {
+  revision: string;
+  channel_id: string;
+  title: string;
+  description: string;
+  visibility: YouTubeVisibility;
+  upload_at: string | null;
+  made_for_kids: boolean;
+}
+export interface YouTubeUpload {
+  pid: string;
+  cid: string;
+  project_title: string | null;
+  title: string;
+  description: string;
+  revision: string;
+  status: "approved" | "scheduled" | "queued" | "uploading" | "uploaded" | "failed" | "review";
+  size: number;
+  sent: number;
+  error: string | null;
+  video_id: string | null;
+  visibility: YouTubeVisibility | "scheduled";
+  upload_at: string | null;
+  publish_at: string | null;
+  made_for_kids: boolean | null;
+  channel: YouTubeChannel | null;
+}
+export interface YouTubeReview {
+  render: { revision: string; title: string; description: string } | null;
+  upload: YouTubeUpload | null;
+}
+
+const youtubeClip = (id: string, clip: string) => `/api/youtube/projects/${id}/clips/${clip}`;
+
+export const youtube = {
+  channel: () => req<YouTubeConnection>("/api/youtube/channel"),
+  connect: (client: unknown) => req<{ url: string }>("/api/youtube/oauth/start", { method: "POST", body: body(client) }),
+  disconnect: () => req<YouTubeConnection>("/api/youtube/disconnect", { method: "POST", body: body({}) }),
+  uploads: () => req<YouTubeUpload[]>("/api/youtube/uploads"),
+  reviews: (id: string) => req<Record<string, YouTubeReview>>(`/api/youtube/projects/${id}`),
+  preview: (id: string, clip: string, revision: string) => `${youtubeClip(id, clip)}/preview/${revision}`,
+  approve: (id: string, clip: string, revision: string) =>
+    req<YouTubeUpload>(`${youtubeClip(id, clip)}/approve`, { method: "POST", body: body({ revision }) }),
+  upload: (id: string, clip: string, request: YouTubeUploadRequest) =>
+    req<YouTubeUpload>(`${youtubeClip(id, clip)}/upload`, { method: "POST", body: body(request) }),
+  cancelSchedule: (id: string, clip: string) =>
+    req<YouTubeUpload>(`${youtubeClip(id, clip)}/cancel-schedule`, { method: "POST", body: body({}) }),
+  retry: (id: string, clip: string) => req<YouTubeUpload>(`${youtubeClip(id, clip)}/retry`, { method: "POST", body: body({}) }),
+};
+
 export const api = {
   system: () => req<SystemInfo>("/api/system"),
   meta: () => req<Meta>("/api/meta"),
@@ -266,7 +320,7 @@ export const api = {
   create: (b: { url: string; setup?: Partial<Setup>; auto_run: boolean; live_minutes?: number; download_only?: boolean; allow_duplicate?: boolean }) =>
     req<Project>("/api/projects", { method: "POST", body: body(b) }),
   remove: (id: string, exports_: boolean, cache: boolean) =>
-    req(`/api/projects/${id}?delete_exports=${exports_}&delete_cache=${cache}`, { method: "DELETE" }),
+    req<{ ok: boolean; cache_shared: boolean }>(`/api/projects/${id}?delete_exports=${exports_}&delete_cache=${cache}`, { method: "DELETE" }),
   cancel: (id: string) => req(`/api/projects/${id}/cancel`, { method: "POST" }),
   retry: (id: string) => req(`/api/projects/${id}/retry`, { method: "POST" }),
   putSetup: (id: string, patch: unknown) => req<Setup>(`/api/projects/${id}/setup`, { method: "PUT", body: body(patch) }),
@@ -283,6 +337,8 @@ export const api = {
   preview: (id: string, b: { layout: LayoutCfg; caption: Partial<CaptionCfg>; t: number; sample_text?: string; hook_text?: string; overlays?: Overlay[] }) =>
     req<Blob>(`/api/projects/${id}/preview`, { method: "POST", body: body(b) }),
   clipWords: (id: string, cid: string) => req<{ w: string; start: number; end: number }[]>(`/api/projects/${id}/clips/${cid}/words`),
+  rewriteClipDetails: (id: string, cid: string, draft: { provider: string; model: string; start: number; end: number; words: Clip["words"] }) =>
+    req<ClipDetails>(`/api/projects/${id}/clips/${cid}/rewrite-details`, { method: "POST", body: body(draft) }),
   patchClip: (id: string, cid: string, patch: unknown) =>
     req<Clip>(`/api/projects/${id}/clips/${cid}`, { method: "PATCH", body: body(patch) }),
   deleteClip: (id: string, cid: string) => req(`/api/projects/${id}/clips/${cid}`, { method: "DELETE" }),

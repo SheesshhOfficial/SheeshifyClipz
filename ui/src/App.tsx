@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
-import { Clapperboard, FolderOpen, Settings as Gear, Sparkles, Cpu, Target } from "lucide-react";
+import { Clapperboard, FolderOpen, Settings as Gear, Sparkles, Cpu, Target, Youtube } from "lucide-react";
 import { api, Meta, Project, SystemInfo } from "./api";
 import { ToastProvider } from "./components/ui";
 import Home from "./views/Home";
 import ProjectView from "./views/Project";
 import SettingsView from "./views/Settings";
 import Personalized from "./views/Personalized";
+import YouTubeUploads from "./views/YouTubeUploads";
 
-type Route = { name: "home" } | { name: "project"; id: string } | { name: "settings" } | { name: "personalized"; id: string | null };
+type Route = { name: "home" } | { name: "project"; id: string } | { name: "settings" } | { name: "personalized"; id: string | null } | { name: "youtube" };
 
 function parse(hash: string): Route {
   const m = hash.replace(/^#\/?/, "").split("/");
   if (m[0] === "project" && m[1]) return { name: "project", id: m[1] };
   if (m[0] === "settings") return { name: "settings" };
+  if (m[0] === "youtube-uploads") return { name: "youtube" };
   if (m[0] === "personalized") return { name: "personalized", id: m[1] || null };
   return { name: "home" };
 }
@@ -72,6 +74,9 @@ export default function App() {
           <button className={"nav-item" + (route.name === "settings" ? " active" : "")} onClick={() => go("#/settings")}>
             <Gear size={17} /> Settings
           </button>
+          <button className={"nav-item" + (route.name === "youtube" ? " active" : "")} onClick={() => go("#/youtube-uploads")}>
+            <Youtube size={17} /> YouTube Uploads
+          </button>
           {projects.some((p) => !p.local) && <div className="nav-sep">Recent</div>}
           {projects.filter((p) => !p.local).slice(0, 7).map((p) => (
             <button key={p.id} className={"nav-item" + (route.name === "project" && route.id === p.id ? " active" : "")}
@@ -94,10 +99,11 @@ export default function App() {
         <main className="main">
           <div className="page">
             {offline && <div className="card" style={{ borderColor: "var(--bad)", marginBottom: 16 }}>Can't reach the local engine. It may still be starting up…</div>}
-            {route.name === "home" && <Home projects={projects.filter((p) => !p.local)} refresh={refresh} meta={meta} open={(id) => go(`#/project/${id}`)} />}
+            {route.name === "home" && <Home projects={projects.filter((p) => !p.local)} refresh={refresh} open={(id) => go(`#/project/${id}`)} />}
             {route.name === "project" && <ProjectView key={route.id} id={route.id} meta={meta} back={() => go("#/")} refreshList={refresh} />}
             {route.name === "personalized" && <Personalized campaignId={route.id} projects={projects} go={go} refresh={refresh} />}
             {route.name === "settings" && <SettingsView meta={meta} sys={sys} />}
+            {route.name === "youtube" && <YouTubeUploads />}
           </div>
         </main>
       </div>

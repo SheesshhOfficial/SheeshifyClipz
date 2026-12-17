@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+AUDIO_CACHE_NAME = "audio_timeline.wav"
+TIMELINE_AUDIO_FILTER = "aresample=async=1:first_pts=0"
 
 
 class Cancelled(Exception):
@@ -154,11 +156,11 @@ def run(cmd: list[str], cancel: Optional[CancelToken] = None, cwd: Optional[Path
 
 
 def extract_audio(src: Path, dest: Path, cancel: Optional[CancelToken] = None) -> Path:
-    """16 kHz mono WAV, what Whisper wants."""
+    """16 kHz mono WAV with silence inserted for gaps in the source timestamps."""
     if dest.exists() and dest.stat().st_size > 1000:
         return dest
     tmp = dest.with_suffix(".part.wav")
-    run([ffmpeg_bin(), "-y", "-v", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000",
+    run([ffmpeg_bin(), "-y", "-v", "error", "-i", str(src), "-vn", "-af", TIMELINE_AUDIO_FILTER, "-ac", "1", "-ar", "16000",
          "-c:a", "pcm_s16le", str(tmp)], cancel)
     tmp.replace(dest)
     return dest

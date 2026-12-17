@@ -10,14 +10,15 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import __version__, api_extra, config, history, links, llm, media, publish, store
+from . import __version__, api_extra, config, history, links, llm, media, publish, store, youtube_api, youtube_upload
 from .engine import get_engine
-from .pipeline import captions, facecam, layout, overlays, render, transcribe
+from .pipeline import captions, facecam, highlights, layout, overlays, render, transcribe
 from .schemas import CaptionCfg, ClipPatch, CustomCfg, LayoutCfg, Overlay, Setup
 
 # Windows maps .js/.css via the registry, which is often wrong (text/plain breaks module scripts).
@@ -29,6 +30,7 @@ for _ext, _type in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".
 
 app = FastAPI(title="SheeshifyClipz", version=__version__)
 app.include_router(api_extra.router)
+app.include_router(youtube_api.router)
 UI_DIST = config.ROOT / "ui" / "dist"
 
 
@@ -39,6 +41,7 @@ def _startup() -> None:
     except Exception:  # noqa: BLE001 - remembering old links is a nicety, never a reason not to start
         pass
     get_engine().resume_pending()
+    youtube_upload.start_worker()
 
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -60,6 +63,10 @@ async def local_only(request: Request, call_next):
     if host and _hostname(host) not in _LOCAL_HOSTS:
         return JSONResponse({"detail": "Forbidden host"}, status_code=403)
     origin = request.headers.get("origin")
+    if request.method == "POST" and request.url.path.startswith("/api/youtube/") and origin:
+        from urllib.parse import urlsplit
+        if urlsplit(origin).netloc != host:
+            return JSONResponse({"detail": "Forbidden origin"}, status_code=403)
     if origin and origin != "null" and _hostname(origin) not in _LOCAL_HOSTS:
         return JSONResponse({"detail": "Forbidden origin"}, status_code=403)
     return await call_next(request)
@@ -239,13 +246,17 @@ def get_project(pid: str) -> dict:
 @app.delete("/api/projects/{pid}")
 def delete_project(pid: str, delete_exports: bool = False, delete_cache: bool = False) -> dict:
     p = _get(pid)
-    get_engine().cancel(pid)
+    try:
+        cache_shared = get_engine().delete_project(pid, delete_cache=delete_cache)
+    except KeyError as exc:
+        raise HTTPException(404, "Project not found") from exc
+    except (TimeoutError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(409, "The project or its download could not be deleted. Close any open files and try again.") from exc
     if delete_exports and p.get("export_folder"):
         shutil.rmtree(p["export_folder"], ignore_errors=True)
-    if delete_cache:
-        shutil.rmtree(config.CACHE / p["cache_key"], ignore_errors=True)
-    store.delete(pid)
-    return {"ok": True}
+    return {"ok": True, "cache_shared": cache_shared}
 
 
 @app.delete("/api/projects/{pid}/cache")
@@ -524,6 +535,48 @@ def clip_words(pid: str, cid: str) -> list[dict]:
     c = _clip(p, cid)
     tr = transcribe.load(store.project_dir(pid) / "transcript.json") or {"segments": []}
     return render.clip_words(tr, c["start"], c["end"], c.get("words"))
+
+
+class RewriteWord(BaseModel):
+    w: str
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(ge=0, allow_inf_nan=False)
+
+
+class RewriteClipBody(BaseModel):
+    provider: str = Field(default="default", max_length=40)
+    model: str = Field(default="", max_length=250)
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(ge=0, allow_inf_nan=False)
+    words: list[RewriteWord] | None = None
+
+
+@app.post("/api/projects/{pid}/clips/{cid}/rewrite-details")
+def rewrite_clip_details(pid: str, cid: str, body: RewriteClipBody) -> dict:
+    project = _get(pid)
+    clip = _clip(project, cid)
+    duration = (project.get("source") or {}).get("duration") or project.get("duration")
+    if body.end - body.start < 3 or (duration and body.end > duration + 0.5):
+        raise HTTPException(422, "Clip must be at least 3 seconds and inside the video")
+    override = clip.get("words") if (body.start, body.end) == (clip["start"], clip["end"]) else None
+    if body.words is not None:
+        override = [word.model_dump() for word in body.words]
+    transcript = transcribe.load(store.project_dir(pid) / "transcript.json") or {}
+    words = render.clip_words(transcript, body.start, body.end, override)
+    spoken = " ".join(w["w"].strip() for w in words if w["end"] > body.start and w["start"] < body.end and w["w"].strip())
+    if not spoken:
+        raise HTTPException(422, "This clip range has no transcript words to rewrite from.")
+    if len(spoken) > 24000:
+        raise HTTPException(422, "Trim the clip to a shorter range before rewriting its details.")
+    cfg = llm.resolve(body.provider, body.model.strip())
+    if not cfg or not cfg["model"]:
+        raise HTTPException(422, "Choose a configured AI provider and model, or configure one in Settings.")
+    try:
+        return highlights.rewrite_details(cfg, spoken, Setup.model_validate(project.get("setup") or {}))
+    except llm.LLMError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, "The selected model could not respond. Try again or choose another model.") from exc
 
 
 @app.patch("/api/projects/{pid}/clips/{cid}")

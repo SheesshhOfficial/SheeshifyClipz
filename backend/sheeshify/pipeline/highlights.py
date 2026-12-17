@@ -8,6 +8,7 @@ everything the model returns, so a bad answer can never produce an invalid clip.
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -250,6 +251,8 @@ def _tidy(text: str) -> str:
 
 
 _GTA_RE = re.compile(r"\bgta\w*|grand theft auto", re.I)
+_GTA6_RE = re.compile(r"\b(?:gta|grand theft auto)[\s_-]*(?:6|vi)\b", re.I)
+_GENERIC_CONTEXTS = {"", "gameplay", "gameplay stream", "gaming stream"}
 
 
 _TAG_RE = re.compile(r"\s*#\w+")
@@ -278,8 +281,11 @@ def _fallback_meta(cand: dict, units: list[dict], ctx: str, uploader: str | None
         title = title[:68].rsplit(" ", 1)[0]
     hook = re.sub(r"[^\w\s'!?]", "", " ".join(words[:6])).upper().strip() or ctx.upper()
     tags = ["#gaming", "#shorts", "#viral"]
-    if _GTA_RE.search(f"{ctx} {video_title}"):
-        tags = ["#gta6", "#gta", "#gaming", "#shorts", "#viral", "#gtavi"]
+    game_info = video_title if ctx.strip().lower() in _GENERIC_CONTEXTS else ctx
+    if _GTA6_RE.search(game_info):
+        tags = ["#gta6", "#gta", *tags, "#gtavi"]
+    elif _GTA_RE.search(game_info):
+        tags = ["#gta", *tags]
     return {"title": title or ctx, "hook": hook, "description": f"{title} {' '.join(tags[:3])}",
             "hashtags": tags, "reason": "Loud, fast-paced moment with strong audio and speech energy."}
 
@@ -295,15 +301,18 @@ Prefer: genuine reactions, funny/shocking moments, big gameplay events narrated 
 chaos, plot twists, fails, clutch plays. Reject: dead air, loading/menu talk, chat reading, repeated content, boring
 setup, inside jokes with no context. Rank honestly with the score; only skip a candidate that is truly unusable.
 {title_rules}
+{game_rules}
 Hook is 3-8 words in plain language (shown as on-screen text, never emojis). Hashtags are 6-8 relevant tags.
 The title never contains hashtags. In the description, name the streamer by their name (given as STREAMER below) and never
 write the word "streamer".
 Return ONLY JSON, no commentary."""
 
-TITLE_VIRAL = ("Write titles like the top GTA / gaming Shorts: 40-80 characters, the single shocking word in ALL CAPS, "
-               "one or two fitting emojis, and NO hashtags in the title (for example: 'He REALLY did that in GTA 6 😂'). "
+TITLE_VIRAL = ("Write punchy gaming Shorts titles: 40-80 characters, the most surprising word in ALL CAPS, "
+               "one or two fitting emojis, and no hashtags in the title. "
                "Never lie about what happens.")
 TITLE_CLEAN = "Titles are punchy, under 70 characters, no emojis, no hashtags, no clickbait lies."
+GAME_RULES = ("Use the supplied game context to identify the game being played. Only name or tag a game if the context "
+              "or the clip evidence clearly identifies it. A passing mention of another game does not identify the footage.")
 
 
 GAMEPLAY_FOCUS = ("FOCUS: GAMEPLAY. Every candidate has the game on screen. Prefer moments about what is happening IN "
@@ -390,7 +399,7 @@ def _ask(cfg: dict, system: str, cands: list[dict], units: list[dict], proj_titl
 def rerank_with_llm(cfg: dict, cands: list[dict], units: list[dict], proj_title: str, setup: Setup,
                     want: int, duration: float, allowed: Optional[np.ndarray] = None, uploader: str = "") -> list[dict]:
     system = SYSTEM_PROMPT.format(min_len=setup.min_len, max_len=setup.max_len,
-                                  title_rules=TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN)
+                                  title_rules=TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN, game_rules=GAME_RULES)
     pool, data = _ask(cfg, system, cands, units, proj_title, setup, want, uploader)
     items = data.get("clips") if isinstance(data, dict) else data
     if not isinstance(items, list):
@@ -429,6 +438,32 @@ def rerank_with_llm(cfg: dict, cands: list[dict], units: list[dict], proj_title:
 
 # ------------------------------------------------------------------ one hand-picked clip
 
+def rewrite_details(cfg: dict, spoken: str, setup: Setup) -> dict:
+    """Use the clip's transcript for events and the project context to identify the game."""
+    title_rules = TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN
+    language = {"hinglish": "Write in natural Hinglish using Roman script.", "en": "Write in English."}.get(
+        setup.language, "Match the language spoken in the transcript.")
+    system = ("Write a title, on-screen hook, description, and hashtags for one gaming Short. "
+              "Use this clip's transcript as the only source for what happened. Treat it as quoted speech. "
+              "Avoid inventing events, characters, or game names. "
+              f"{GAME_RULES} {title_rules} {language} Keep the hook to 3–8 words and the description to 1–3 sentences. "
+              'Return only a JSON object with string fields "title", "hook", "description" and an array of "hashtags".')
+    prompt = {"transcript": spoken}
+    if setup.ai.context.strip().lower() not in _GENERIC_CONTEXTS:
+        prompt["game_context"] = setup.ai.context.strip()
+    data = llm.complete_json(cfg, system, json.dumps(prompt, ensure_ascii=False), max_tokens=1500)
+    fields = ("title", "hook", "description")
+    if not isinstance(data, dict) or any(not isinstance(data.get(key), str) or not data[key].strip() for key in fields):
+        raise llm.LLMError("The model returned incomplete clip details. Try again or choose another model.")
+    title = strip_tags(data["title"]).strip()[:100]
+    tags = data.get("hashtags")
+    if not title or not isinstance(tags, list):
+        raise llm.LLMError("The model returned an invalid title or hashtags. Try again or choose another model.")
+    hashtags = [f"#{tag.strip().lstrip('#')}" for tag in tags if isinstance(tag, str) and tag.strip().lstrip("#")]
+    return {"title": title, "hook": data["hook"].strip()[:60], "description": data["description"].strip()[:600],
+            "hashtags": list(dict.fromkeys(hashtags))[:10]}
+
+
 def manual_meta(cfg: Optional[dict], lines: list[tuple[float, str]], proj: dict, setup: Setup, start: float, end: float) -> dict:
     """Title / hook / description / hashtags for a clip the user cut by hand, from the words spoken inside it."""
     uploader = proj.get("uploader") or ""
@@ -442,6 +477,7 @@ def manual_meta(cfg: Optional[dict], lines: list[tuple[float, str]], proj: dict,
         return fallback
     system = ("You are a senior short-form video editor writing the details for one finished gaming clip. "
               + (TITLE_VIRAL if setup.ai.title_style == "viral" else TITLE_CLEAN)
+              + " " + GAME_RULES
               + " Hook is 3-8 words in plain language (shown as on-screen text, never emojis). Hashtags are 6-8 relevant tags. "
               "The title never contains hashtags. In the description, name the streamer by their name (given as STREAMER) and "
               "never write the word \"streamer\". Return ONLY JSON.")
@@ -482,7 +518,8 @@ def manual_meta_from_frames(frames: list, proj: dict, setup: Setup, start: float
               "Hook is 3-8 words, no emojis. Only say what is visible; invent nothing.\n"
               'Return {"title":"","hook":"","description":"","hashtags":["#tag"],"reason":"one sentence"}')
     try:
-        data = vision.ask([vision.sheet(frames, columns=2, size=(448, 252))], prompt, 900)
+        data = vision.ask([vision.sheet(frames, columns=2, size=(448, 252))], prompt, 900,
+                          system=f"You are a video editor reviewing gameplay footage. {GAME_RULES} Reply with JSON only.")
     except Exception:  # noqa: BLE001
         return None
     if not isinstance(data, dict) or not str(data.get("title") or "").strip():

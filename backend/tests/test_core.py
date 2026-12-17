@@ -231,11 +231,34 @@ def test_export_folder_not_shared_between_projects(tmp_path):
 
 # ---------------------------------------------------------------- GTA tags, broken characters, size limits
 
+def test_extract_audio_preserves_a_gap_in_source_timestamps(tmp_path):
+    import wave
+
+    import pytest
+
+    try:
+        ffmpeg = media.ffmpeg_bin()
+    except FileNotFoundError:
+        pytest.skip("FFmpeg is required to verify audio timing")
+    source = tmp_path / "audio_with_gap.mka"
+    media.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+               "-af", "aselect=not(between(t\\,1\\,2))", "-c:a", "pcm_s16le", str(source)])
+    result = media.extract_audio(source, tmp_path / media.AUDIO_CACHE_NAME)
+    with wave.open(str(result), "rb") as audio:
+        samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype=np.int16)
+    assert 47900 <= len(samples) <= 48100
+    assert np.max(np.abs(samples[20000:28000])) == 0
+    assert np.max(np.abs(samples[36000:44000])) > 300
+
+
 def test_gta_tags_from_full_name_or_video_title():
     c = {"start": 0, "end": 30, "peak": 10}
     for ctx, title in (("Grand Theft Auto 6 gameplay stream", ""), ("gameplay", "MY GIRLFRIEND IS BACK | GTA 6 #3"), ("GTAVI night", "")):
         assert "#gta6" in highlights._fallback_meta(c, [], ctx, None, True, title)["hashtags"], (ctx, title)
     assert "#gta6" not in highlights._fallback_meta(c, [], "Minecraft survival", None, True, "day 1")["hashtags"]
+    assert "#gta" not in highlights._fallback_meta(c, [], "RobRun gameplay", None, True, "GTA 6 comparison")["hashtags"]
+    gta5 = highlights._fallback_meta(c, [], "GTA 5 gameplay", None)["hashtags"]
+    assert "#gta" in gta5 and "#gta6" not in gta5
 
 
 def test_clean_transcript_removes_broken_characters():

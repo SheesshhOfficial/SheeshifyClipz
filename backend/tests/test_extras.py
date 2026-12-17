@@ -82,6 +82,36 @@ def test_storage_lists_files_and_deletes_only_what_can_be_rebuilt(home):
     assert (export / "clips" / "01.mp4").exists()
 
 
+def test_delete_project_reclaims_unshared_cache_and_keeps_exports(home, monkeypatch):
+    from fastapi.testclient import TestClient
+    from sheeshify import server
+    from sheeshify.engine import Engine
+
+    engine = Engine(start=False)
+    monkeypatch.setattr(server, "get_engine", lambda: engine)
+    cache = store.cache_dir("yt_abc123")
+    video = cache / "source.mp4"
+    video.write_bytes(b"video")
+    export = home / "Exports" / "x"
+    export.mkdir(parents=True)
+    (export / "01.mp4").write_bytes(b"clip")
+    project(source={"path": str(video)}, export_folder=str(export))
+    project("p2", cache_key="yt_other", source={"path": str(video)})
+    engine.submit("p1")
+    client = TestClient(server.app, base_url="http://127.0.0.1:7420")
+
+    assert client.delete("/api/projects/p1?delete_cache=true").json() == {"ok": True, "cache_shared": True}
+    assert store.load("p1") is None and not engine.is_busy("p1") and video.exists()
+    assert client.delete("/api/projects/p2").status_code == 200 and video.exists()
+
+    external = home / "source.mkv"
+    external.write_bytes(b"local media")
+    project("p3", local=True, source={"path": str(external)})
+    assert client.delete("/api/projects/p3?delete_cache=true").json() == {"ok": True, "cache_shared": False}
+    assert not cache.exists()
+    assert external.exists() and (export / "01.mp4").exists()
+
+
 # ---------------------------------------------------------------- campaigns
 
 def test_every_line_from_both_briefs_passes_its_own_rules():
@@ -351,6 +381,62 @@ def test_manual_details_fall_back_without_an_ai(home):
     meta = highlights.manual_meta(None, [(10.0, "bro that was insane no way")], {"title": "Stream", "uploader": "Speed"},
                                   Setup(), 10.0, 40.0)
     assert meta["title"] and "#" not in meta["title"] and meta["hashtags"]
+
+
+def test_gemini_normalizes_model_ids_and_reports_array_errors(monkeypatch):
+    import httpx
+    from sheeshify import llm
+
+    cfg = {"kind": "openai", "name": "gemini", "model": "models/gemini-3.5-flash-lite",
+           "base_url": "https://example.invalid", "api_key": "test", "temperature": 0.4}
+    monkeypatch.setattr(llm.httpx, "get", lambda *args, **kw: httpx.Response(200, json={"data": [
+        {"id": "models/gemini-3.5-flash-lite"}, {"id": "gemini-3.5-flash-lite"}, {"id": "models/gemini-embedding"},
+    ]}))
+    assert llm.list_models(cfg) == ["gemini-3.5-flash-lite"]
+
+    def post(url, *, json, **kwargs):
+        assert json["model"] == "gemini-3.5-flash-lite"
+        return httpx.Response(404, json=[{"error": {"message": "Model unavailable"}}])
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    with pytest.raises(llm.LLMError, match="404: Model unavailable"):
+        llm.test(cfg)
+
+
+def test_rewrite_clip_details_only_sends_current_clip_words(home, monkeypatch):
+    import json
+
+    from fastapi.testclient import TestClient
+    from sheeshify import llm, server
+
+    clip = {"id": "c1", "start": 9, "end": 15, "title": "Saved title"}
+    project(duration=60, clips=[clip])
+    transcript = {"segments": [{"start": 8, "end": 15, "words": [
+        {"w": "before", "start": 8, "end": 10},
+        {"w": "inside", "start": 11, "end": 12},
+        {"w": "after", "start": 13, "end": 15},
+    ]}]}
+    (store.project_dir("p1") / "transcript.json").write_text(json.dumps(transcript), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(llm, "resolve", lambda provider, model: {"name": provider, "model": model})
+
+    def complete(cfg, system, user, **kwargs):
+        calls.append((cfg, json.loads(user)))
+        return {"title": "Draft", "hook": "A new hook", "description": "A description", "hashtags": ["gaming"]}
+
+    monkeypatch.setattr(llm, "complete_json", complete)
+    client = TestClient(server.app, base_url="http://127.0.0.1:7420")
+    url = "/api/projects/p1/clips/c1/rewrite-details"
+    body = {"start": 10, "end": 13, "provider": "ollama", "model": "chosen-model"}
+    assert client.post(url, json=body).json() == {"title": "Draft", "hook": "A new hook", "description": "A description", "hashtags": ["#gaming"]}
+    assert calls == [({"name": "ollama", "model": "chosen-model"}, {"transcript": "inside"})]
+    corrections = [{"w": "corrected", "start": 11, "end": 12}, {"w": "outside", "start": 14, "end": 15}]
+    store.update("p1", lambda p: p.update(setup={"ai": {"context": "RobRun gameplay stream"}}))
+    assert client.post(url, json={**body, "words": corrections}).status_code == 200
+    assert calls[-1][1] == {"transcript": "corrected", "game_context": "RobRun gameplay stream"}
+    assert client.post(url, json={**body, "start": 20, "end": 23}).status_code == 422
+    assert len(calls) == 2
+    assert store.load("p1")["clips"][0] == clip
 
 
 def test_manual_clip_is_added_and_queued(home, monkeypatch):

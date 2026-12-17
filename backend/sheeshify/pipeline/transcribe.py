@@ -151,7 +151,7 @@ def transcribe_inprocess(audio: Path, language: str, model_name: str, device_pre
         bounds = _chunk_bounds(audio)
         total_frames = bounds[-1][1]
         total = total_frames / RATE or 1.0
-        part_file = audio.with_name(f"transcribe.{language}.{Path(model_name).name}.partial.json")
+        part_file = audio.with_name(f"{audio.stem}.{language}.{Path(model_name).name}.partial.json")
         state = _load_partial(part_file, total_frames)
         segs = state["segments"]
 

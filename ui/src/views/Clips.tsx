@@ -3,6 +3,7 @@ import { FolderOpen, Loader2, Minus, Plus, RefreshCw, Scissors, Trash2, Play, Pa
 import { api, Clip, fmt, LayoutCfg, Meta, Project, src } from "../api";
 import { Field, Slider, Toggle, useToast } from "../components/ui";
 import { TimeBox } from "../components/TimeBox";
+import ClipRewrite from "./ClipRewrite";
 
 export default function Clips({ project, meta, onProject }: { project: Project; meta: Meta | null; onProject: () => void }) {
   const toast = useToast();
@@ -153,6 +154,9 @@ function ClipEditor({ project, clip, meta, onProject }: { project: Project; clip
             </div>
             <Field label="Description"><textarea className="textarea" value={desc} onChange={(e) => setDesc(e.target.value)} /></Field>
             {clip.reason && <div className="small muted"><b>Why this moment:</b> {clip.reason}</div>}
+            <div className="divider" style={{ margin: "2px 0" }} />
+            <ClipRewrite projectId={project.id} clipId={clip.id} meta={meta} start={start} end={end} words={wordsDirty ? words : null}
+              onApply={(details) => { setTitle(details.title); setHook(details.hook); setDesc(details.description); setTags(details.hashtags.join(" ")); }} />
             <div className="divider" style={{ margin: "2px 0" }} />
             <div className="row sp">
               <span className="lbl">Publishes as (saved text{project.setup.custom?.title_suffix || project.setup.custom?.description_suffix ? " + your custom details" : ""})</span>

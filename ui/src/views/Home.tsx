@@ -1,18 +1,19 @@
 import { useState } from "react";
 import { AlertTriangle, ArrowRight, FolderOpen, Link2, Loader2, Radio, Wand2, SlidersHorizontal, Trash2 } from "lucide-react";
-import { api, fmt, Meta, ProbeResult, Project } from "../api";
+import { api, fmt, ProbeResult, Project } from "../api";
 import { Seg, statusChip, queueText, useToast, ACTIVE } from "../components/ui";
 
-export default function Home({ projects, refresh, meta, open }: {
-  projects: Project[]; refresh: () => void; meta: Meta | null; open: (id: string) => void;
+export default function Home({ projects, refresh, open }: {
+  projects: Project[]; refresh: () => void; open: (id: string) => void;
 }) {
   const toast = useToast();
   const [url, setUrl] = useState("");
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [language, setLanguage] = useState<"en" | "hinglish" | "auto">("en");
   const [mode, setMode] = useState<"review" | "auto">("review");
-  const [context, setContext] = useState("GTA 6 gameplay stream");
+  const [context, setContext] = useState("");
   const [liveMinutes, setLiveMinutes] = useState(10);
 
   const check = async () => {
@@ -32,7 +33,7 @@ export default function Home({ projects, refresh, meta, open }: {
   const create = async () => {
     setBusy(true);
     try {
-      const setup = { language, ai: { ...(meta?.setup_defaults.ai ?? {}), context } } as never;
+      const setup = { language, ...(context.trim() ? { ai: { context: context.trim() } } : {}) } as never;
       const p = await api.create({ url: url.trim(), setup, auto_run: mode === "auto", live_minutes: liveMinutes,
                                    allow_duplicate: !!probe?.existing?.projects.length });
       setUrl(""); setProbe(null);
@@ -124,7 +125,7 @@ export default function Home({ projects, refresh, meta, open }: {
               </div>
               <div className="field">
                 <label>What is this video about? (helps the AI pick better moments)</label>
-                <input className="input" value={context} onChange={(e) => setContext(e.target.value)} />
+                <input className="input" placeholder="Game name or stream context (optional)" value={context} onChange={(e) => setContext(e.target.value)} />
               </div>
               <div className="row">
                 <button className={"btn" + (already.length ? "" : " primary")} disabled={busy} onClick={create}>
@@ -177,13 +178,17 @@ export default function Home({ projects, refresh, meta, open }: {
                   {p.status === "error" && <div className="small" style={{ color: "var(--bad)" }}>{p.error}</div>}
                   <div className="row sp">
                     <span className="small faint">{new Date(p.created_at * 1000).toLocaleDateString()}</span>
-                    <button className="btn ghost sm icon danger" title="Delete project"
+                    <button className="btn ghost sm icon danger" title="Delete project" disabled={deleting}
                             onClick={async (e) => {
                               e.stopPropagation();
-                              if (confirm(`Remove "${p.title}" from the list? Exported clips stay on disk.`)) {
-                                await api.remove(p.id, false, false);
+                              if (!confirm(`Delete "${p.title}" and its download cache if no other project uses it?`)) return;
+                              setDeleting(true);
+                              try {
+                                const result = await api.remove(p.id, false, true);
+                                toast(result.cache_shared ? "Project deleted. Another project uses this download." : "Project deleted", "ok");
                                 refresh();
-                              }
+                              } catch (err) { toast((err as Error).message, "bad"); }
+                              finally { setDeleting(false); }
                             }}><Trash2 size={14} /></button>
                   </div>
                 </div>

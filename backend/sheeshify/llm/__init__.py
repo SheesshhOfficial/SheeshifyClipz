@@ -72,7 +72,8 @@ def _openai(cfg: dict, system: str, user: str, max_tokens: int, timeout: float, 
         headers["authorization"] = f"Bearer {cfg['api_key']}"
     if cfg["name"] == "openrouter":
         headers["x-title"] = "SheeshifyClipz"
-    body = {"model": cfg["model"], "temperature": cfg["temperature"],
+    model = cfg["model"].removeprefix("models/") if cfg["name"] == "gemini" else cfg["model"]
+    body = {"model": model, "temperature": cfg["temperature"],
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": _content(user, images, "openai")}]}
     # newer OpenAI models want max_completion_tokens, everyone else max_tokens
     body["max_completion_tokens" if cfg["name"] == "openai" else "max_tokens"] = max_tokens
@@ -87,21 +88,32 @@ def _openai(cfg: dict, system: str, user: str, max_tokens: int, timeout: float, 
         body.pop("temperature", None)
         r = httpx.post(cfg["base_url"].rstrip("/") + "/chat/completions", headers=headers, json=body, timeout=timeout)
     if r.status_code >= 400:
-        raise LLMError(_err(r))
+        raise LLMError(_err(r, cfg["name"]))
     try:
         return r.json()["choices"][0]["message"]["content"] or ""
     except (KeyError, IndexError, ValueError) as exc:
         raise LLMError("Unexpected response from provider") from exc
 
 
-def _err(r: httpx.Response) -> str:
+def _err(r: httpx.Response, provider: str = "") -> str:
     try:
-        j = r.json()
-        msg = (j.get("error") or {}).get("message") if isinstance(j.get("error"), dict) else j.get("error") or j.get("message")
+        payload = r.json()
     except ValueError:
-        msg = None
+        payload = None
+    if isinstance(payload, list):
+        payload = next((item for item in payload if isinstance(item, dict)), None)
+    if isinstance(payload, dict):
+        error = payload.get("error") or payload.get("message")
+        payload = error.get("message") if isinstance(error, dict) else error
+    detail = payload if isinstance(payload, str) and payload else r.text
     hint = " -> pick another model (Settings > Load models)" if r.status_code in (404, 410) else ""
-    return f"{r.status_code}: {(msg or r.text)[:300]}{hint}"
+    if provider == "mistral" and r.status_code == 402:
+        hint = " Enable API access under Mistral Admin → Billing → Subscription."
+    elif provider == "deepseek" and r.status_code == 402:
+        hint = " Add API credit to the DeepSeek account that owns this key, then test again."
+    elif provider == "mistral" and r.status_code == 403 and "subscription tier" in detail.lower():
+        hint = " Try another model in Settings → Load models."
+    return f"{r.status_code}: {detail[:300]}{hint}"
 
 
 _NOT_CHAT = re.compile(r"embed|rerank|whisper|tts|orpheus|guard|safety|translate|detector|parse|reward|image|audio", re.I)
@@ -117,8 +129,10 @@ def list_models(cfg: dict) -> list[str]:
         headers = {"authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
         r = httpx.get(base + "/models", headers=headers, timeout=30)
     if r.status_code >= 400:
-        raise LLMError(_err(r))
+        raise LLMError(_err(r, cfg["name"]))
     ids = {m["id"] for m in r.json().get("data", []) if m.get("id")}
+    if cfg["name"] == "gemini":
+        ids = {model.removeprefix("models/") for model in ids}
     return sorted(i for i in ids if not _NOT_CHAT.search(i))
 
 

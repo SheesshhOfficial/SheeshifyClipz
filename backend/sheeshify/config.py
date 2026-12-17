@@ -25,13 +25,13 @@ for _p in (DATA, PROJECTS, CACHE, WORK, MODELS):
 PROVIDERS: dict[str, dict[str, str]] = {
     "anthropic": {"label": "Anthropic Claude", "base_url": "https://api.anthropic.com", "model": "claude-sonnet-5-5", "env": "ANTHROPIC_API_KEY", "kind": "anthropic"},
     "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-4.1-mini", "env": "OPENAI_API_KEY", "kind": "openai"},
-    "gemini": {"label": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-2.5-flash", "env": "GEMINI_API_KEY", "kind": "openai"},
+    "gemini": {"label": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-3.5-flash-lite", "env": "GEMINI_API_KEY", "kind": "openai"},
     "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model": "anthropic/claude-sonnet-5.5", "env": "OPENROUTER_API_KEY", "kind": "openai"},
     "nvidia": {"label": "NVIDIA NIM", "base_url": "https://integrate.api.nvidia.com/v1", "model": "nvidia/nemotron-3-ultra-550b-a55b", "env": "NVIDIA_API_KEY", "kind": "openai"},
     "groq": {"label": "Groq (groq.com)", "base_url": "https://api.groq.com/openai/v1", "model": "openai/gpt-oss-120b", "env": "GROQ_API_KEY", "kind": "openai"},
-    "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "env": "DEEPSEEK_API_KEY", "kind": "openai"},
+    "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-flash", "env": "DEEPSEEK_API_KEY", "kind": "openai"},
     "xai": {"label": "Grok by xAI (x.ai)", "base_url": "https://api.x.ai/v1", "model": "grok-4", "env": "XAI_API_KEY", "kind": "openai"},
-    "mistral": {"label": "Mistral", "base_url": "https://api.mistral.ai/v1", "model": "mistral-large-latest", "env": "MISTRAL_API_KEY", "kind": "openai"},
+    "mistral": {"label": "Mistral", "base_url": "https://api.mistral.ai/v1", "model": "mistral-small-latest", "env": "MISTRAL_API_KEY", "kind": "openai"},
     "ollama": {"label": "Ollama (local)", "base_url": "http://localhost:11434/v1", "model": "llama3.1:8b", "env": "", "kind": "openai"},
     "custom": {"label": "Custom OpenAI-compatible", "base_url": "", "model": "", "env": "CUSTOM_LLM_API_KEY", "kind": "openai"},
 }

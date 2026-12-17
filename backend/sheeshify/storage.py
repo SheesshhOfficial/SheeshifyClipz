@@ -6,7 +6,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from . import config, history, store
+from . import config, history, media, store
 
 
 def _size(paths: list[Path]) -> tuple[int, int]:
@@ -35,7 +35,8 @@ def _items(p: dict) -> list[dict]:
     items = [
         {"key": "source", "group": "Source video", "label": source.name, "paths": [source], "folder": source.parent,
          "delete": None if p.get("local") else "Clips already made stay. It is downloaded again if you re-render or make new clips."},
-        {"key": "audio", "group": "Working files", "label": "Extracted audio (for transcription)", "paths": [cache / "audio.wav"],
+        {"key": "audio", "group": "Working files", "label": "Extracted audio (for transcription)",
+         "paths": [cache / media.AUDIO_CACHE_NAME, cache / "audio.wav"],
          "folder": cache, "delete": "Rebuilt from the source video when needed."},
         {"key": "transcript", "group": "Working files", "label": "Transcript", "folder": cache,
          "paths": files("transcript_*.json") + [store.project_dir(p["id"]) / "transcript.json"], "delete": None},

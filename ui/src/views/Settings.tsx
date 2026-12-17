@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Cpu, Eye, EyeOff, FolderOpen, KeyRound, Loader2, Save, Zap } from "lucide-react";
 import { api, Meta, Settings, SystemInfo } from "../api";
 import { Field, Section, Seg, useToast } from "../components/ui";
+import YouTubeConnectionSettings from "./YouTubeConnection";
 
 export default function SettingsView({ meta, sys }: { meta: Meta | null; sys: SystemInfo | null }) {
   const toast = useToast();
@@ -65,6 +66,7 @@ export default function SettingsView({ meta, sys }: { meta: Meta | null; sys: Sy
       </div>
 
       <div className="col" style={{ gap: 22 }}>
+        <YouTubeConnectionSettings />
         <Section icon={<Cpu size={18} />} title="This computer">
           <dl className="kv">
             <dt>Graphics card</dt><dd>{sys?.gpu.gpu ?? "Not detected"} {sys?.gpu.vram_mb ? `· ${Math.round(sys.gpu.vram_mb / 1024)} GB` : ""}</dd>

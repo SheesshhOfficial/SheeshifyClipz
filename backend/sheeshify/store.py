@@ -104,6 +104,32 @@ def update(pid: str, mutate: Callable[[dict], Any]) -> dict:
         return proj
 
 
-def delete(pid: str) -> None:
+def _managed_directory(parent: Path, name: str) -> Path:
+    root = parent.resolve()
+    directory = root / name
+    if directory.parent != root or directory.resolve() != directory:
+        raise ValueError("This folder is outside SheeshifyClipz's managed storage.")
+    return directory
+
+
+def delete(pid: str, delete_cache: bool = False) -> bool:
+    """Remove a project and optionally its unshared download cache. Return whether the cache is shared."""
     with _lock:
-        shutil.rmtree(project_dir(pid), ignore_errors=True)
+        directory = _managed_directory(config.PROJECTS, pid)
+        project = load(pid)
+        if project is None:
+            raise KeyError(pid)
+        shared = False
+        if delete_cache and project.get("cache_key"):
+            cache = _managed_directory(config.CACHE, project["cache_key"])
+            for other in list_projects():
+                if other["id"] == pid:
+                    continue
+                source = (other.get("source") or {}).get("path")
+                if cache.parent / (other.get("cache_key") or "") == cache or (source and Path(source).resolve().is_relative_to(cache)):
+                    shared = True
+                    break
+            if not shared and cache.exists():
+                shutil.rmtree(cache)
+        shutil.rmtree(directory)
+        return shared

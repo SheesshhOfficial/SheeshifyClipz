@@ -78,7 +78,7 @@ class AICfg(BaseModel):
     provider: str = "default"      # "default" -> use app settings, "none" -> heuristics only
     model: str = ""
     use_visual: bool = True        # include motion signal
-    context: str = "GTA 6 gameplay stream"
+    context: str = "Gaming stream"
     instructions: str = ""         # free-text steer ("only funny moments", ...)
     title_style: Literal["viral", "clean"] = "viral"   # viral: CAPS word + emojis + #tags like top Shorts
 

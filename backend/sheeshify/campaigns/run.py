@@ -452,7 +452,7 @@ def run(proj: dict, campaign: str, formats: list[str], count: int, length: float
     tr = _transcript(proj)
     if tr is None and any(spec["formats"][f].get("needs_silence") for f in formats):
         progress(0.1, "Transcribing (needed to skip moments where the streamer talks)")
-        wav = media.extract_audio(src, cache / "audio.wav", cancel)
+        wav = media.extract_audio(src, cache / media.AUDIO_CACHE_NAME, cancel)
         s = config.load_settings()
         tr = transcribe.transcribe(wav, setup.language, s["whisper_model"], s["whisper_device"], None, cancel, log)
         transcribe.save(tr, store.project_dir(proj["id"]) / "transcript.json")

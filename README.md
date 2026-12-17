@@ -56,6 +56,14 @@ Anthropic, OpenAI, Gemini, OpenRouter, NVIDIA NIM, Groq, DeepSeek, xAI, Mistral,
 OpenAI-compatible endpoint. Add keys in **Settings** (stored only in `data/settings.json`, git-ignored), or via the usual
 environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...). Each provider has a Test button.
 
+## YouTube Review
+
+1. In your Google Cloud project, enable **YouTube Data API v3** and create an OAuth client of type **Desktop app**. If the Google OAuth app is in Testing, add your Google account under **Audience → Test users**. Download the client JSON.
+2. In **Settings → YouTube channel**, select that JSON and click **Continue with Google**. Choose the channel you want to use. SheeshifyClipz connects one channel at a time and protects the sign-in credentials with Windows DPAPI.
+3. Open a project with rendered clips and select **YouTube Review**. Play each clip, review its details, and click **Approve** to send it to the upload list.
+4. In the sidebar, open **YouTube Uploads**. Select the audience and visibility (Private by default), then click **Upload now** or set the local date and time for an automatic upload. You can cancel or change a schedule before its upload starts.
+5. Keep SheeshifyClipz open at the scheduled time. A missed upload starts when you reopen the app. Track progress, retry a failed upload, and open the result in YouTube Studio from **YouTube Uploads**.
+
 ## Layout
 
 ```

@@ -65,10 +65,6 @@ class Engine:
         return "live" if proj.get("live_status") == "is_live" else "download"
 
     def submit(self, pid: str, action: str = "run", **kw: Any) -> None:
-        proj = store.load(pid)
-        if proj is None:
-            raise KeyError(pid)
-
         def mut(p: dict) -> None:
             p["job"] = {"action": action, "kw": kw}      # remembered so a restart resumes the same thing
             if action == "campaign" and not kw.get("clip_id"):
@@ -76,8 +72,9 @@ class Engine:
                                                                                      error=None)
             if pid not in self.running:
                 p["status"], p["error"], p["message"] = "queued", None, "Waiting in queue"
-        store.update(pid, mut)
-        self._enqueue(self.lane_for(proj), (pid, action, kw))
+        with self._cv:
+            proj = store.update(pid, mut)
+            self._enqueue(self.lane_for(proj), (pid, action, kw))
 
     def cancel(self, pid: str) -> None:
         with self._cv:
@@ -101,6 +98,13 @@ class Engine:
     def is_busy(self, pid: str) -> bool:
         with self._cv:
             return pid in self.running or any(j[0] == pid for jobs in self.pending.values() for j in jobs)
+
+    def delete_project(self, pid: str, delete_cache: bool = False) -> bool:
+        with self._cv:
+            self.cancel(pid)
+            if not self._cv.wait_for(lambda: not self.is_busy(pid), timeout=10):
+                raise TimeoutError("The job is still stopping. Try deleting the project again in a moment.")
+            return store.delete(pid, delete_cache=delete_cache)
 
     def queue_info(self, pid: str) -> Optional[dict]:
         """For a waiting project: which queue, its place in it, and what happens next."""
@@ -195,13 +199,15 @@ class Engine:
             self._log(pid, f"ERROR: {msg}")
             self._finish(pid, status="error", error=msg[:800], message="Failed")
         finally:
-            if hand_over:                                 # queue the next lane before letting go of the project
-                try:
-                    store.update(pid, lambda p: p.update(status="queued", message="Downloaded. Waiting to process"))
-                    self._enqueue("process", job)
-                except KeyError:
-                    pass
             with self._cv:
+                if hand_over and tok.cancelled:
+                    self._finish(pid, status="cancelled", message="Cancelled", error=None)
+                elif hand_over:                           # queue the next lane before letting go of the project
+                    try:
+                        store.update(pid, lambda p: p.update(status="queued", message="Downloaded. Waiting to process"))
+                        self._enqueue("process", job)
+                    except KeyError:
+                        pass
                 self.running.pop(pid, None)
                 self.cancels.pop(pid, None)
                 self._cv.notify_all()
@@ -355,7 +361,7 @@ class Engine:
         self._set(pid, "transcribe", 0.2, "Manual clip: transcribing the selected part", force=True)
         try:
             media.run([media.ffmpeg_bin(), "-y", "-v", "error", "-ss", f"{lead:.3f}", "-t", f"{end - lead + 0.5:.3f}", "-i", str(src),
-                       "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], tok)
+                       "-vn", "-af", media.TIMELINE_AUDIO_FILTER, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], tok)
             tr = transcribe.transcribe(wav, setup.language, settings["whisper_model"], settings["whisper_device"],
                                        self._stage_cb(pid, "transcribe"), tok, lambda m: self._log(pid, m))
         finally:
@@ -526,9 +532,10 @@ class Engine:
         settings = config.load_settings()
         duration = proj["source"]["duration"]
         self._set(pid, "transcribe", 0.0, "Extracting audio", force=True)
-        wav = media.extract_audio(src, cache / "audio.wav", tok)
+        # The previous audio, loudness and transcript caches could omit gaps in the source timeline.
+        wav = media.extract_audio(src, cache / media.AUDIO_CACHE_NAME, tok)
 
-        audio_f, motion_f = cache / "signals_audio.json", cache / "signals_motion.json"
+        audio_f, motion_f = cache / "signals_audio_timeline.json", cache / "signals_motion.json"
         results: dict[str, Any] = {}
         err: list[BaseException] = []
 
@@ -551,7 +558,7 @@ class Engine:
         th = threading.Thread(target=signals_job, daemon=True)
         th.start()
 
-        tr_file = cache / f"transcript_{setup.language}_{settings['whisper_model']}.json"
+        tr_file = cache / f"transcript_timeline_{setup.language}_{settings['whisper_model']}.json"
         tr = transcribe.load(tr_file)
         if tr is None:
             self._log(pid, f"Transcribing ({setup.language}) with {settings['whisper_model']}")

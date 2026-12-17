@@ -241,12 +241,25 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .sectitle svg { color: var(--accent); }
 .divider { height: 1px; background: var(--line); margin: 18px 0; }
 .sk { background: linear-gradient(90deg, #14141d, #1c1c28, #14141d); background-size: 200% 100%; animation: sh 1.4s infinite; border-radius: 10px; }
+.yt-workspace { display: grid; grid-template-columns: minmax(180px, 235px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.yt-list { display: grid; gap: 6px; padding: 10px; }
+.yt-clip { display: grid; gap: 4px; background: transparent; border: 1px solid transparent; border-radius: 9px; color: inherit; text-align: left; padding: 10px; cursor: pointer; overflow-wrap: anywhere; }
+.yt-clip:hover, .yt-clip[aria-pressed="true"] { background: var(--bg-2); border-color: var(--accent); }
+.yt-review { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 20px; }
+.yt-review:has(.yt-player) { grid-template-columns: minmax(148px, 260px) minmax(0, 1fr); }
+.yt-player { width: 100%; max-height: 68vh; aspect-ratio: 9/16; border-radius: 12px; background: #000; }
+.yt-error { color: var(--bad); font-size: 13px; margin: 0; }
+.yt-upload-progress { width: 100%; accent-color: var(--accent); }
 @keyframes sh { to { background-position: -200% 0; } }
 
 @media (max-width: 1100px) {
   .setup, .editor { grid-template-columns: 1fr; }
   .stick { position: static; }
   .steps { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 900px) {
+  .yt-workspace, .yt-review:has(.yt-player) { grid-template-columns: 1fr; }
+  .yt-player { width: min(100%, 260px); }
 }
 
 .spin { animation: spin 1s linear infinite; }
